@@ -330,6 +330,9 @@ def fetch_byte_range(
 # ---------------------------------------------------------------------------
 # GRIB2 Decoding & Unit Normalization (ecCodes in-memory)
 # ---------------------------------------------------------------------------
+_GRID_GEOM_CACHE: Dict[tuple, tuple] = {}
+
+
 def decode_grib2_message(
     raw_bytes: bytes, domain: dict
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
@@ -366,25 +369,37 @@ def decode_grib2_message(
 
     grid = vals.reshape((nj, ni))
 
-    lons_raw = lon0 + (-di if i_neg else di) * np.arange(ni, dtype=np.float64)
-    lons_norm = ((lons_raw + 180.0) % 360.0) - 180.0
-    lon_order = np.argsort(lons_norm)
-    lons_asc = lons_norm[lon_order]
+    geom_key = (
+        ni, nj,
+        round(lat0, 6), round(lon0, 6),
+        round(di, 6), round(dj, 6),
+        i_neg, j_pos,
+        domain["lon_min"], domain["lon_max"],
+        domain["lat_min"], domain["lat_max"],
+    )
+    geom = _GRID_GEOM_CACHE.get(geom_key)
+    if geom is None:
+        lons_raw = lon0 + (-di if i_neg else di) * np.arange(ni, dtype=np.float64)
+        lons_norm = ((lons_raw + 180.0) % 360.0) - 180.0
+        lon_order = np.argsort(lons_norm)
+        lons_asc = lons_norm[lon_order]
+
+        lats_raw = lat0 + (dj if j_pos else -dj) * np.arange(nj, dtype=np.float64)
+        lats_desc = lats_raw[::-1] if j_pos else lats_raw
+
+        lat_mask = (lats_desc <= domain["lat_max"]) & (lats_desc >= domain["lat_min"])
+        lon_mask = (lons_asc >= domain["lon_min"]) & (lons_asc <= domain["lon_max"])
+
+        sub_lats = lats_desc[lat_mask]
+        sub_lons = lons_asc[lon_mask]
+        geom = (lon_order, j_pos, lat_mask, lon_mask, sub_lons, sub_lats)
+        _GRID_GEOM_CACHE[geom_key] = geom
+
+    lon_order, j_pos_flag, lat_mask, lon_mask, sub_lons, sub_lats = geom
     grid = grid[:, lon_order]
-
-    lats_raw = lat0 + (dj if j_pos else -dj) * np.arange(nj, dtype=np.float64)
-    if j_pos:
-        lats_desc = lats_raw[::-1]
+    if j_pos_flag:
         grid = grid[::-1, :]
-    else:
-        lats_desc = lats_raw
-
-    lat_mask = (lats_desc <= domain["lat_max"]) & (lats_desc >= domain["lat_min"])
-    lon_mask = (lons_asc >= domain["lon_min"]) & (lons_asc <= domain["lon_max"])
-
     sub_grid = grid[np.ix_(lat_mask, lon_mask)]
-    sub_lats = lats_desc[lat_mask]
-    sub_lons = lons_asc[lon_mask]
 
     meta = {
         "short_name": short_name,
