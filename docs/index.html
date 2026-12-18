@@ -2722,10 +2722,17 @@
           elLegendSub.textContent = `Inches \u00b7 highest in the domain: ${state.activeMax.toFixed(1)} in${partial}`;
           const swatches = SNOW_RAMP.map((b) => `<span style="background:rgb(${b.rgb[0]},${b.rgb[1]},${b.rgb[2]})"></span>`).join("");
           const ticks = SNOW_RAMP.map((b) => `<span>${b.label}</span>`).join("");
+          const sm = (state.currentFrame && state.currentFrame.header.snow_method) || "";
           const methodTxt =
-            state.currentFrame && state.currentFrame.header.snow_method === "aifs_sf_slr"
-              ? "AIFS native sf \u00d7 variable SLR"
-              : "4-class p-type SWE \u00d7 variable SLR (sleet 25%)";
+            sm === "aifs_sf_dgz_tw_omega"
+              ? "AIFS sf \u00d7 DGZ/\u03c9/Tw SLR"
+              : sm === "aifs_sf_dgz_tw_no_omega"
+                ? "AIFS sf \u00d7 DGZ/Tw SLR (no \u03c9)"
+                : sm === "aifs_sf_slr"
+                  ? "AIFS native sf \u00d7 variable SLR"
+                  : sm.startsWith("thermal_ptype_dgz_")
+                    ? "4-class p-type SWE \u00d7 DGZ SLR"
+                    : "4-class p-type SWE \u00d7 variable SLR (sleet 25%)";
           elLegendBody.innerHTML = `<div class="cbar-wrap">
             <div class="cbar-strip">${swatches}</div>
             <div class="cbar-ticks edge-left">${ticks}</div>
@@ -3176,11 +3183,19 @@
 
       document.getElementById("btn-info").addEventListener("click", () => {
         const c = state.cycle;
-        const snowSrc = c && c.snow_method === "aifs_sf_slr"
-          ? "ECMWF AIFS native snowfall water equivalent (<code>sf</code>) multiplied by a 2m-temperature variable Snow-to-Liquid Ratio (6:1 to 20:1)."
-          : "Thermal/thickness precip-type snow liquid equivalent (100% Snow + 25% Sleet) multiplied by a 2m-temperature variable Snow-to-Liquid Ratio (6:1 to 20:1).";
+        const cm = (c && c.snow_method) || "";
+        const snowSrc =
+          cm === "aifs_sf_dgz_tw_omega"
+            ? "ECMWF AIFS native snowfall water equivalent (<code>sf</code>) multiplied by a continuous DGZ (&minus;13 to &minus;17&deg;C), ice-relative humidity (from <code>q</code>), upward omega (<code>w</code>), and surface wet-bulb SLR (4:1 to 25:1) with sleet-transition damping."
+            : cm === "aifs_sf_dgz_tw_no_omega"
+              ? "ECMWF AIFS native snowfall water equivalent (<code>sf</code>) multiplied by a continuous DGZ (&minus;13 to &minus;17&deg;C), ice-relative humidity (from <code>q</code>), and surface wet-bulb SLR (no omega available)."
+              : cm === "aifs_sf_slr"
+                ? "ECMWF AIFS native snowfall water equivalent (<code>sf</code>) multiplied by a 2m-temperature variable Snow-to-Liquid Ratio (6:1 to 20:1)."
+                : cm.startsWith("thermal_ptype_dgz_")
+                  ? "Birk–Bourgouin precip-type snow liquid equivalent (endpoint-weighted during transitions) multiplied by a continuous DGZ, ice-relative humidity, and surface wet-bulb SLR (4:1 to 25:1)."
+                  : "Thermal/thickness precip-type snow liquid equivalent (100% Snow + 25% Sleet) multiplied by a 2m-temperature variable Snow-to-Liquid Ratio (6:1 to 20:1).";
         const ptLevels = c && (c.has_t925 || c.has_t700)
-          ? `Uses 2m temp, ${c.has_t925 ? "925 hPa temp, " : ""}850 hPa temp, ${c.has_t700 ? "700 hPa temp, " : ""}and 1000–500 hPa thickness for warm-nose sleet vs. freezing rain discrimination.`
+          ? `Uses 2m temp/dewpoint, ${c.has_t925 ? "925 hPa temp, " : ""}850 hPa temp, ${c.has_t700 ? "700 hPa temp, " : ""}${c.has_q_aloft ? "specific-humidity-derived wet-bulb aloft, " : ""}and 1000–500 hPa thickness for warm-nose sleet vs. freezing rain discrimination.`
           : "Uses 2m temp, 850 hPa temp, and 1000–500 hPa thickness (925/700 hPa probed automatically when published).";
 
         if (state.product === "ptype") {
