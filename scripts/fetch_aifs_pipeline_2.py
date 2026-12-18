@@ -74,17 +74,35 @@ REQUIRED_SPECS = [
 ]
 
 OPTIONAL_SPECS = [
-    {"key": "msl",  "levtype": "sfc", "param": "msl",  "levelist": None},
-    {"key": "d2m",  "levtype": "sfc", "param": "2d",   "levelist": None},
-    {"key": "sf",   "levtype": "sfc", "param": "sf",   "levelist": None},
-    {"key": "t925", "levtype": "pl",  "param": "t",    "levelist": "925"},
-    {"key": "t700", "levtype": "pl",  "param": "t",    "levelist": "700"},
-    {"key": "z925", "levtype": "pl",  "param": "z",    "levelist": "925"},
-    {"key": "z850", "levtype": "pl",  "param": "z",    "levelist": "850"},
-    {"key": "z700", "levtype": "pl",  "param": "z",    "levelist": "700"},
-    {"key": "r850", "levtype": "pl",  "param": "r",    "levelist": "850"},
-    {"key": "r925", "levtype": "pl",  "param": "r",    "levelist": "925"},
-    {"key": "r700", "levtype": "pl",  "param": "r",    "levelist": "700"},
+    {"key": "msl",   "levtype": "sfc", "param": "msl", "levelist": None},
+    {"key": "d2m",   "levtype": "sfc", "param": "2d",  "levelist": None},
+    {"key": "sf",    "levtype": "sfc", "param": "sf",  "levelist": None},
+    # Temperature profile for Bourgouin (925/850/700; t850 in REQUIRED_SPECS) + DGZ SLR (1000-400)
+    {"key": "t1000", "levtype": "pl",  "param": "t",   "levelist": "1000"},
+    {"key": "t925",  "levtype": "pl",  "param": "t",   "levelist": "925"},
+    {"key": "t700",  "levtype": "pl",  "param": "t",   "levelist": "700"},
+    {"key": "t600",  "levtype": "pl",  "param": "t",   "levelist": "600"},
+    {"key": "t500",  "levtype": "pl",  "param": "t",   "levelist": "500"},
+    {"key": "t400",  "levtype": "pl",  "param": "t",   "levelist": "400"},
+    # Geopotential for exact Bourgouin layer thickness (z1000/z500 in REQUIRED_SPECS)
+    {"key": "z925",  "levtype": "pl",  "param": "z",   "levelist": "925"},
+    {"key": "z850",  "levtype": "pl",  "param": "z",   "levelist": "850"},
+    {"key": "z700",  "levtype": "pl",  "param": "z",   "levelist": "700"},
+    # Specific humidity (AIFS publishes q in kg kg**-1; r is absent) -> RH_w (Bourgouin) & RH_i (DGZ)
+    {"key": "q1000", "levtype": "pl",  "param": "q",   "levelist": "1000"},
+    {"key": "q925",  "levtype": "pl",  "param": "q",   "levelist": "925"},
+    {"key": "q850",  "levtype": "pl",  "param": "q",   "levelist": "850"},
+    {"key": "q700",  "levtype": "pl",  "param": "q",   "levelist": "700"},
+    {"key": "q600",  "levtype": "pl",  "param": "q",   "levelist": "600"},
+    {"key": "q500",  "levtype": "pl",  "param": "q",   "levelist": "500"},
+    {"key": "q400",  "levtype": "pl",  "param": "q",   "levelist": "400"},
+    # Vertical velocity omega (Pa s**-1; negative = upward lift) for DGZ lift weighting
+    {"key": "w925",  "levtype": "pl",  "param": "w",   "levelist": "925"},
+    {"key": "w850",  "levtype": "pl",  "param": "w",   "levelist": "850"},
+    {"key": "w700",  "levtype": "pl",  "param": "w",   "levelist": "700"},
+    {"key": "w600",  "levtype": "pl",  "param": "w",   "levelist": "600"},
+    {"key": "w500",  "levtype": "pl",  "param": "w",   "levelist": "500"},
+    {"key": "w400",  "levtype": "pl",  "param": "w",   "levelist": "400"},
 ]
 
 SLEET_SNOW_FRACTION = 0.25
@@ -415,6 +433,127 @@ def wet_bulb_from_t_td_c(temp_c: np.ndarray, dew_c: np.ndarray) -> np.ndarray:
     return wet_bulb_from_t_rh_c(temp_c, rh_pct)
 
 
+EPS_WATER = 0.62198
+
+
+def es_water_hpa(t_c: np.ndarray) -> np.ndarray:
+    tc = np.clip(t_c, -90.0, 60.0)
+    return 6.1094 * np.exp((17.625 * tc) / (243.04 + tc))
+
+
+def es_ice_hpa(t_c: np.ndarray) -> np.ndarray:
+    tc = np.clip(t_c, -90.0, 60.0)
+    return 6.1121 * np.exp((22.587 * tc) / (273.86 + tc))
+
+
+def q_to_rh_ice_and_water_pct(
+    q_raw: np.ndarray, t_c: np.ndarray, p_hpa: float, units: str
+) -> Tuple[np.ndarray, np.ndarray]:
+    u = units.strip().lower()
+    q = q_raw / 1000.0 if ("g kg" in u and "kg kg" not in u) else q_raw
+    q = np.clip(np.nan_to_num(q, nan=0.0), 0.0, 0.05)
+    e_hpa = (q * p_hpa) / (EPS_WATER + (1.0 - EPS_WATER) * q)
+    es_w = np.maximum(es_water_hpa(t_c), 1e-6)
+    es_i = np.where(t_c < 0.0, np.maximum(es_ice_hpa(t_c), 1e-6), es_w)
+    rh_w = np.clip(100.0 * (e_hpa / es_w), 0.0, 100.0)
+    rh_i = np.clip(100.0 * (e_hpa / es_i), 0.0, 120.0)
+    return rh_i, rh_w
+
+
+def omega_to_pas(arr: np.ndarray, units: str) -> np.ndarray:
+    u = units.strip().lower()
+    clean = np.nan_to_num(arr, nan=0.0)
+    if "hpa" in u or "mb" in u:
+        return clean * 100.0
+    return clean
+
+
+def interp_profile_lnp(
+    levels_dict: Dict[float, np.ndarray], target_p_hpa: np.ndarray
+) -> np.ndarray:
+    p_src = np.array(sorted(levels_dict.keys()), dtype=np.float64)
+    ln_src = np.log(p_src)
+    stack = np.stack([np.asarray(levels_dict[p], dtype=np.float64) for p in p_src], axis=0)
+    ln_tgt = np.log(target_p_hpa)
+    out = np.empty((len(target_p_hpa),) + stack.shape[1:], dtype=np.float64)
+    for k, lp in enumerate(ln_tgt):
+        if lp <= ln_src[0]:
+            out[k] = stack[0]
+        elif lp >= ln_src[-1]:
+            out[k] = stack[-1]
+        else:
+            hi = int(np.searchsorted(ln_src, lp))
+            lo = hi - 1
+            w = (lp - ln_src[lo]) / (ln_src[hi] - ln_src[lo])
+            out[k] = stack[lo] + w * (stack[hi] - stack[lo])
+    return out
+
+
+def compute_slr_dgz_profile(
+    t2m_c: np.ndarray,
+    d2m_c: Optional[np.ndarray],
+    t_pl_c: Dict[float, np.ndarray],
+    rhi_pl_pct: Dict[float, np.ndarray],
+    w_pl_pas: Optional[Dict[float, np.ndarray]] = None,
+) -> Tuple[np.ndarray, str]:
+    sfc_tw_c = wet_bulb_from_t_td_c(t2m_c, d2m_c) if d2m_c is not None else (t2m_c - 1.5)
+
+    common_p = sorted(set(t_pl_c.keys()) & set(rhi_pl_pct.keys()))
+    if len(common_p) < 3:
+        return compute_slr(t2m_c), "t2m_fallback"
+
+    dp = 25.0
+    target_p = np.arange(412.5, 950.0, dp, dtype=np.float64)
+    t_grid = interp_profile_lnp({p: t_pl_c[p] for p in common_p}, target_p)
+    rhi_grid = interp_profile_lnp({p: rhi_pl_pct[p] for p in common_p}, target_p)
+
+    # Smooth DGZ kernel: 1.0 in [-17, -13] C, tapering to 0 at -19 C and -11 C
+    f_dgz = np.minimum(
+        np.clip((t_grid + 19.0) / 2.0, 0.0, 1.0),
+        np.clip((-11.0 - t_grid) / 2.0, 0.0, 1.0),
+    )
+    # Ice-relative saturation weight: 0 at <=80%, 1 at >=95%
+    f_sat = np.clip((rhi_grid - 80.0) / 15.0, 0.0, 1.0)
+
+    w_levels = sorted(set(common_p) & set(w_pl_pas.keys())) if w_pl_pas else []
+    has_omega = len(w_levels) >= 3
+    if has_omega:
+        w_grid = interp_profile_lnp({p: w_pl_pas[p] for p in w_levels}, target_p)
+        f_lift = np.clip(-w_grid / 0.15, 0.0, 1.0)
+    else:
+        f_lift = np.ones_like(f_sat)
+
+    n_eff = np.clip(np.sum(f_dgz * f_sat * f_lift, axis=0) * (dp / 50.0), 0.0, 5.0)
+    if not has_omega:
+        n_eff = np.clip(n_eff * 0.7, 0.0, 4.0)
+
+    col_w = f_sat * (0.2 + 0.8 * f_lift)
+    col_w_sum = np.sum(col_w, axis=0)
+    t_eff = np.where(
+        col_w_sum > 0.25,
+        np.sum(t_grid * col_w, axis=0) / np.maximum(col_w_sum, 1e-6),
+        sfc_tw_c,
+    )
+
+    base_slr = np.interp(
+        t_eff,
+        [-28.0, -22.0, -18.0, -8.0, -3.0, 0.0, 2.0],
+        [  8.5,   9.5,  10.0, 10.0,  8.5, 7.0, 5.0],
+    )
+    dgz_boost = 1.4 * n_eff + 0.32 * (n_eff ** 2)
+    slr_raw = np.clip(base_slr + dgz_boost, 5.0, 25.0)
+
+    # Smooth surface wet-bulb cap & low-level compaction (prevents mild-BL fluff artifact)
+    slr_cap = np.interp(
+        sfc_tw_c,
+        [-3.0, -1.5, -0.5, 0.0, 0.8, 1.5, 3.0],
+        [25.0, 18.0, 13.5, 10.0, 7.5, 5.5, 4.0],
+    )
+    compaction = np.interp(sfc_tw_c, [-1.5, 1.5], [1.0, 0.75])
+    slr = np.clip(np.minimum(slr_raw * compaction, slr_cap), 4.0, 25.0)
+    return slr, ("dgz_tw_omega" if has_omega else "dgz_tw_no_omega")
+
+
 def classify_birk_bourgouin_6h(
     tp_6h_mm: np.ndarray,
     t2m_c: np.ndarray,
@@ -588,6 +727,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
     cycle_dir = data_dir / cycle_id
     prev_tp_cum_mm: Optional[np.ndarray] = None
     prev_sf_cum_mm: Optional[np.ndarray] = None
+    prev_ptype: Optional[np.ndarray] = None
 
     lons_out: Optional[np.ndarray] = None
     lats_out: Optional[np.ndarray] = None
@@ -598,7 +738,10 @@ def run_pipeline(args: argparse.Namespace) -> None:
     has_d2m = False
     has_t925 = False
     has_t700 = False
+    has_q_aloft = False
+    has_w_aloft = False
     ptype_mode_last = "birk_bourgouin_tw"
+    snow_method_last = "aifs_sf_dgz_tw_omega"
     step_files: Dict[str, str] = {}
     total_zip_bytes = 0
 
@@ -659,23 +802,50 @@ def run_pipeline(args: argparse.Namespace) -> None:
         z1000_m = step_fields["z1000"][0] / GRAVITY
         z500_m = step_fields["z500"][0] / GRAVITY
 
+        t_pl_c: Dict[float, np.ndarray] = {
+            850.0: temp_to_c(step_fields["t850"][0], step_fields["t850"][1]["units"])
+        }
+        for p_val, key in [
+            (1000.0, "t1000"),
+            (925.0, "t925"),
+            (700.0, "t700"),
+            (600.0, "t600"),
+            (500.0, "t500"),
+            (400.0, "t400"),
+        ]:
+            if key in step_fields:
+                t_pl_c[p_val] = temp_to_c(step_fields[key][0], step_fields[key][1]["units"])
+
+        # Keep Bourgouin strictly on (925, 850, 700) where exact z levels are fetched
         t_levels_c: List[Tuple[float, np.ndarray]] = [
-            (850.0, temp_to_c(step_fields["t850"][0], step_fields["t850"][1]["units"]))
+            (p_val, t_pl_c[p_val]) for p_val in (925.0, 850.0, 700.0) if p_val in t_pl_c
         ]
-        if "t925" in step_fields:
-            t_levels_c.append((925.0, temp_to_c(step_fields["t925"][0], step_fields["t925"][1]["units"])))
-        if "t700" in step_fields:
-            t_levels_c.append((700.0, temp_to_c(step_fields["t700"][0], step_fields["t700"][1]["units"])))
 
         z_levels_m: Dict[float, np.ndarray] = {1000.0: z1000_m, 500.0: z500_m}
         for p_val, key in [(925.0, "z925"), (850.0, "z850"), (700.0, "z700")]:
             if key in step_fields:
                 z_levels_m[p_val] = step_fields[key][0] / GRAVITY
 
-        rh_levels_pct: Dict[float, np.ndarray] = {}
-        for p_val, key in [(925.0, "r925"), (850.0, "r850"), (700.0, "r700")]:
-            if key in step_fields:
-                rh_levels_pct[p_val] = np.clip(step_fields[key][0], 0.0, 100.0)
+        rh_levels_pct: Dict[float, np.ndarray] = {}  # RH_w for Bourgouin wet-bulb aloft
+        rhi_pl_pct: Dict[float, np.ndarray] = {}     # RH_i for DGZ SLR profile
+        for p_val in (1000.0, 925.0, 850.0, 700.0, 600.0, 500.0, 400.0):
+            qk = f"q{int(p_val)}"
+            if qk in step_fields and p_val in t_pl_c:
+                q_arr, q_meta = step_fields[qk]
+                rhi, rhw = q_to_rh_ice_and_water_pct(q_arr, t_pl_c[p_val], p_val, q_meta["units"])
+                rhi_pl_pct[p_val] = rhi
+                if p_val in (925.0, 850.0, 700.0):
+                    rh_levels_pct[p_val] = rhw
+        if len(rhi_pl_pct) >= 3:
+            has_q_aloft = True
+
+        w_pl_pas: Dict[float, np.ndarray] = {}
+        for p_val in (925.0, 850.0, 700.0, 600.0, 500.0, 400.0):
+            wk = f"w{int(p_val)}"
+            if wk in step_fields:
+                w_pl_pas[p_val] = omega_to_pas(step_fields[wk][0], step_fields[wk][1]["units"])
+        if len(w_pl_pas) >= 3:
+            has_w_aloft = True
 
         ptype, ptype_mix, ptype_mode_last = classify_birk_bourgouin_6h(
             tp_6h_mm=tp_6h_mm,
@@ -688,7 +858,33 @@ def run_pipeline(args: argparse.Namespace) -> None:
             rh_levels_pct=rh_levels_pct,
         )
 
-        slr = compute_slr(t2m_c)
+        slr, slr_mode = compute_slr_dgz_profile(
+            t2m_c=t2m_c,
+            d2m_c=d2m_c,
+            t_pl_c=t_pl_c,
+            rhi_pl_pct=rhi_pl_pct,
+            w_pl_pas=w_pl_pas,
+        )
+
+        end_snow = ptype == PTYPE_SNOW
+        end_rain = ptype == PTYPE_RAIN
+        end_sleet = ptype == PTYPE_SLEET
+        end_mix = end_sleet | (ptype == PTYPE_FRZR)
+
+        if prev_ptype is not None:
+            start_snow = prev_ptype == PTYPE_SNOW
+            start_rain = prev_ptype == PTYPE_RAIN
+            start_sleet = prev_ptype == PTYPE_SLEET
+            start_mix = start_sleet | (prev_ptype == PTYPE_FRZR)
+            start_dry = prev_ptype == PTYPE_DRY
+        else:
+            start_snow = end_snow
+            start_rain = end_rain
+            start_sleet = end_sleet
+            start_mix = end_mix
+            start_dry = ptype == PTYPE_DRY
+        prev_ptype = ptype.copy()
+
         if "sf" in step_fields:
             sf_raw, sf_meta = step_fields["sf"]
             sf_mm = precip_to_mm(sf_raw, sf_meta["units"])
@@ -700,16 +896,30 @@ def run_pipeline(args: argparse.Namespace) -> None:
                 prev_sf_cum_mm = sf_mm if sf_meta["start_step"] == 0 else (
                     sf_6h_mm if prev_sf_cum_mm is None else prev_sf_cum_mm + sf_6h_mm
                 )
-            snow_6h_in = sf_6h_mm * slr * MM_TO_IN
-            snow_method = "aifs_sf_slr"
-        else:
-            swe_6h_mm = np.where(
-                ptype == PTYPE_SNOW,
-                tp_6h_mm,
-                np.where(ptype == PTYPE_SLEET, tp_6h_mm * SLEET_SNOW_FRACTION, 0.0),
+            # Gentle sleet-only damping on native sf (rain/FRZR already excluded by sf)
+            sf_mix_mult = np.where(
+                start_sleet & end_sleet,
+                0.5,
+                np.where(start_sleet | end_sleet, 0.85, 1.0),
             )
-            snow_6h_in = swe_6h_mm * slr * MM_TO_IN
-            snow_method = "thermal_ptype_slr"
+            snow_6h_in = sf_6h_mm * slr * sf_mix_mult * MM_TO_IN
+            snow_method = f"aifs_sf_{slr_mode}"
+        else:
+            # Full endpoint phase weighting on tp fallback (keeps pure RAIN at 0.0)
+            tp_frac = np.where(
+                start_mix & end_mix,
+                0.1,
+                np.where(
+                    (end_snow & start_mix) | (start_snow & end_mix)
+                    | (end_snow & start_rain) | (start_snow & end_rain),
+                    0.5,
+                    np.where(end_snow, 1.0, np.where(start_dry & end_mix, 0.1, 0.0)),
+                ),
+            )
+            snow_6h_in = tp_6h_mm * slr * tp_frac * MM_TO_IN
+            snow_method = f"thermal_ptype_{slr_mode}"
+
+        snow_method_last = snow_method
 
         precip_6h_in = tp_6h_mm * MM_TO_IN
 
@@ -776,15 +986,17 @@ def run_pipeline(args: argparse.Namespace) -> None:
         "model": "aifs-single",
         "resolution": "0.25deg",
         "source_channel": channel,
-        "schema_version": 4,
+        "schema_version": 5,
         "has_thickness_dam": True,
         "has_msl": bool(has_msl),
         "has_native_sf": bool(has_native_sf),
         "has_d2m": bool(has_d2m),
         "has_t925": bool(has_t925),
         "has_t700": bool(has_t700),
+        "has_q_aloft": bool(has_q_aloft),
+        "has_w_aloft": bool(has_w_aloft),
         "ptype_method": ptype_mode_last,
-        "snow_method": "aifs_sf_slr" if has_native_sf else "thermal_ptype_slr",
+        "snow_method": snow_method_last,
         "grid": {
             "nx": int(len(lons_out)),
             "ny": int(len(lats_out)),
@@ -810,13 +1022,16 @@ def run_pipeline(args: argparse.Namespace) -> None:
     save_manifest(manifest_path, manifest)
 
     log.info(
-        "Done! Cycle %s written (%d steps, ptype=%s, msl=%s, d2m=%s, sf=%s, %.2f MB zipped .bin).",
+        "Done! Cycle %s written (%d steps, ptype=%s, snow=%s, msl=%s, d2m=%s, sf=%s, q_aloft=%s, w_aloft=%s, %.2f MB zipped .bin).",
         cycle_id,
         len(STEPS),
         ptype_mode_last,
+        snow_method_last,
         has_msl,
         has_d2m,
         has_native_sf,
+        has_q_aloft,
+        has_w_aloft,
         total_zip_bytes / (1024 * 1024),
     )
 
