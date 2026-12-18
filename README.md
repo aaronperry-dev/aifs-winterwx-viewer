@@ -2,7 +2,7 @@
 
 Live site: **https://aaronperry-dev.github.io/aifs-winterwx-viewer/**
 
-Automated Python + GitHub Actions pipeline and single-file interactive viewer (`docs/index.html`) for **ECMWF AIFS Single (0.25°)** operational **00Z** and **12Z** cycles out to **F+240h**.
+Automated Python + GitHub Actions pipeline and single-file interactive viewer (`docs/index.html`) for **ECMWF AIFS Single (0.25°)** operational **00Z** and **12Z** cycles out to **F+240h** (schema v2).
 
 ## Repository Structure
 
@@ -15,11 +15,18 @@ aifs-winterwx-viewer/
 │   └── data/manifest.json              # Cycle & step index (updated by Actions)
 ├── scripts/
 │   ├── fetch_aifs_pipeline.py          # Rate-limited HTTP byte-range fetcher + ecCodes + .bin.zip writer
-│   └── generate_demo_data.py           # Optional offline synthetic generator for local testing
+│   └── generate_demo_data.py           # Optional offline synthetic generator (schema v2) for local testing
 ├── .gitignore
 ├── requirements.txt
 └── README.md
 ```
+
+## Schema v2 Products & Pipeline
+
+* **Required GRIB2 fields:** `tp`, `2t`, `850 t`, `1000 z`, and `500 z` (fetched sequentially via HTTP byte-range requests with ECMWF → AWS → GCS mirror fallback).
+* **Optional GRIB2 fields (probed from `.index`):** `msl` (4 hPa MSLP isobars and H/L centers), `925 t` and `700 t` (elevated warm-nose detection), and native `sf`.
+* **Per-step `.bin.zip` arrays:** `precip_6h_in`, `snow_6h_in`, `t2m_c`, `ptype` (`0=none`, `1=rain`, `2=snow`, `3=sleet`, `4=freezing_rain`), and optional `msl_hpa`.
+* **Viewer controls:** 6-hour averaged precipitation type (with MSLP contours and H/L centers on by default), rolling **6h / 12h / 24h** snowfall and total precipitation accumulations, per-product MSLP and H/L toggles, and dark mode.
 
 ## GitHub Setup Checklist
 
@@ -35,7 +42,7 @@ After setup, the workflow:
 
 ## Storage & Git History Note
 
-Only the newest `00Z` and newest `12Z` cycles are kept on disk in `docs/data/` (`--keep-per-cycle 1`, typically ~2 MB total), keeping the live GitHub Pages site well under GitHub's 1 GB limit. Because `git` stores historical versions of committed `.bin.zip` files, the repo's `.git` history grows gradually over time (~1.5–2.5 MB/day depending on storm coverage); if desired later, you can periodically squash/re-init history or swap branch commits for Actions cache/artifact storage.
+Only the newest `00Z` and newest `12Z` cycles are kept on disk in `docs/data/` (`--keep-per-cycle 1`; ~3.25 MB total for the two synthetic demo cycles, real AIFS sizes vary with storm coverage), keeping the live GitHub Pages site well under GitHub's 1 GB limit. Because `git` stores historical versions of committed `.bin.zip` files, the repo's `.git` history grows gradually over time; if desired later, you can periodically squash/re-init history or swap branch commits for Actions cache/artifact storage.
 
 ## Local Preview (Optional Offline Demo)
 
