@@ -369,6 +369,10 @@
       background: linear-gradient(90deg, #0033cc 50%, #dc2626 50%);
     }
 
+    .toggle-pill.thickness-pill.on .dot {
+      background: linear-gradient(90deg, #2563eb 50%, #dc2626 50%);
+    }
+
     /* ---------------- Map Viewport ---------------- */
     .map-stage {
       position: relative;
@@ -883,6 +887,7 @@
           <div class="section-tag">Synoptic Overlays</div>
           <label class="check-row"><input type="checkbox" id="toggle-mslp" checked /> MSLP Isobars (4 hPa)</label>
           <label class="check-row"><input type="checkbox" id="toggle-hl" checked /> High / Low Pressure Centers</label>
+          <label class="check-row"><input type="checkbox" id="toggle-thickness-dam" checked /> 1000–500 hPa Thickness (6 dam, 540 bold)</label>
           <div class="section-tag">Map Reference</div>
           <label class="check-row"><input type="checkbox" id="toggle-counties" checked /> US Counties</label>
           <label class="check-row"><input type="checkbox" id="toggle-states" checked /> States &amp; Provinces</label>
@@ -926,6 +931,9 @@
       </button>
       <button id="pill-hl" type="button" class="toggle-pill hl-pill on" title="Toggle High (H) and Low (L) pressure centers">
         <span class="dot"></span>H / L
+      </button>
+      <button id="pill-thickness" type="button" class="toggle-pill thickness-pill on" title="Toggle 1000–500 hPa thickness contours (6 dam, 540 bold)">
+        <span class="dot"></span>540 / dam
       </button>
     </div>
   </header>
@@ -1140,9 +1148,16 @@
       // Boundaries & Cartographic Reference Labels
       // =========================================================================
       const BOUNDARY_URLS = {
-        worldCountries: "https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json",
+        worldCountries: "https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-10m.json",
         usStates: "https://cdn.jsdelivr.net/npm/us-atlas@3.0.1/states-10m.json",
         usCounties: "https://cdn.jsdelivr.net/npm/us-atlas@3.0.1/counties-10m.json",
+        lakes: "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_lakes.geojson",
+        coastline: "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_coastline.geojson",
+        admin1Lines: "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_1_states_provinces_lines.geojson",
+      };
+
+      const BOUNDARY_FALLBACK_URLS = {
+        worldCountries: "https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json",
         lakes: "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_lakes.geojson",
         coastline: "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_coastline.geojson",
         admin1Lines: "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_1_states_provinces_lines.geojson",
@@ -1239,10 +1254,12 @@
         activeMax: 0,
         mslpSmooth: null,          // smoothed Float32Array of msl_hpa
         mslpContours: [],          // [{ level, paths: [[lon,lat],...] }]
+        thicknessContours: [],     // [{ level, paths: [[lon,lat],...] }]
         hlCenters: [],             // [{ type:'H'|'L', val, lon, lat }]
-        // Per-product MSLP / H-L toggles (ON by default for ptype, OFF for accum totals)
-        mslpByProduct: { ptype: true, snow: false, precip: false },
-        hlByProduct:   { ptype: true, snow: false, precip: false },
+        // Per-product synoptic toggles (ON by default for ptype, OFF for accum totals)
+        mslpByProduct:      { ptype: true, snow: false, precip: false },
+        hlByProduct:        { ptype: true, snow: false, precip: false },
+        thicknessByProduct: { ptype: true, snow: false, precip: false },
         geoData: {},               // stored raw GeoJSON for PNG export
         boundaryLayers: {},
         stateMarkers: [],
@@ -1260,8 +1277,10 @@
       const elTzMode = document.getElementById("tz-mode");
       const elToggleMslp = document.getElementById("toggle-mslp");
       const elToggleHL = document.getElementById("toggle-hl");
+      const elToggleThickness = document.getElementById("toggle-thickness-dam");
       const elPillMslp = document.getElementById("pill-mslp");
       const elPillHL = document.getElementById("pill-hl");
+      const elPillThickness = document.getElementById("pill-thickness");
       const elPillDivider = document.getElementById("ptype-pill-divider");
       const elSlider = document.getElementById("step-slider");
       const elTimeReadout = document.getElementById("time-readout");
@@ -1300,6 +1319,7 @@
         ["coastPane", 330],
         ["statesPane", 340],
         ["bordersPane", 350],
+        ["thicknessPane", 355],
         ["mslpPane", 360],
         ["hlPane", 370],
         ["stateLabelsPane", 375],
@@ -1589,6 +1609,16 @@
         state.mslpSmooth = smoothed;
         state.mslpContours = buildContours(smoothed, cycle.grid, 4);
         state.hlCenters = findHighLowCenters(smoothed, cycle.grid);
+      }
+
+      function recomputeThickness() {
+        state.thicknessContours = [];
+        const frame = state.currentFrame;
+        const cycle = state.cycle;
+        if (!frame || !cycle || !frame.arrays.thickness_dam) return;
+
+        const smoothed = smoothGrid(frame.arrays.thickness_dam, cycle.grid.nx, cycle.grid.ny, 1);
+        state.thicknessContours = buildContours(smoothed, cycle.grid, 6);
       }
 
       // =========================================================================
@@ -1889,6 +1919,162 @@
       }
 
       // =========================================================================
+      // Custom Vector Canvas Layer for 1000-500 hPa Thickness Contours (dam)
+      // =========================================================================
+      const ThicknessCanvasLayer = L.Layer.extend({
+        onAdd(m) {
+          this._map = m;
+          this._canvas = L.DomUtil.create("canvas", "aifs-thickness-canvas");
+          this._canvas.style.position = "absolute";
+          this._canvas.style.pointerEvents = "none";
+          m.getPane("thicknessPane").appendChild(this._canvas);
+          m.on("moveend zoomend resize", this._draw, this);
+          this._draw();
+        },
+        onRemove(m) {
+          m.off("moveend zoomend resize", this._draw, this);
+          if (this._canvas && this._canvas.parentNode) {
+            this._canvas.parentNode.removeChild(this._canvas);
+          }
+        },
+        redraw() {
+          this._draw();
+        },
+        _draw() {
+          if (!this._map || !this._canvas) return;
+          const size = this._map.getSize();
+          const topLeft = this._map.containerPointToLayerPoint([0, 0]);
+          L.DomUtil.setPosition(this._canvas, topLeft);
+
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(1, Math.round(size.x * dpr));
+          const h = Math.max(1, Math.round(size.y * dpr));
+          if (this._canvas.width !== w || this._canvas.height !== h) {
+            this._canvas.width = w;
+            this._canvas.height = h;
+          }
+          this._canvas.style.width = `${size.x}px`;
+          this._canvas.style.height = `${size.y}px`;
+
+          const ctx = this._canvas.getContext("2d");
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, size.x, size.y);
+
+          if (!state.thicknessByProduct[state.product] || state.thicknessContours.length === 0) return;
+
+          drawThicknessToContext(
+            ctx,
+            state.thicknessContours,
+            (lon, lat) => {
+              const p = this._map.latLngToContainerPoint([lat, lon]);
+              return [p.x, p.y];
+            },
+            size.x,
+            size.y,
+            state.dark
+          );
+        },
+      });
+
+      function drawThicknessToContext(ctx, contours, projectFn, w, h, dark) {
+        const refLevel = 540;
+        const halo = dark ? "rgba(15, 23, 42, 0.92)" : "rgba(255, 255, 255, 0.92)";
+
+        const colorFor = (lvl) => {
+          if (lvl === refLevel) return dark ? "#c084fc" : "#5b21b6";
+          if (lvl < refLevel) {
+            const d = Math.min(1, (refLevel - lvl) / 60);
+            return dark
+              ? `rgba(${Math.round(96 * (1 - d) + 59 * d)}, ${Math.round(165 * (1 - d) + 130 * d)}, 250, 0.9)`
+              : `rgba(${Math.round(37 * (1 - d) + 12 * d)}, ${Math.round(99 * (1 - d) + 36 * d)}, ${Math.round(235 * (1 - d) + 140 * d)}, 0.88)`;
+          }
+          const d = Math.min(1, (lvl - refLevel) / 60);
+          return dark
+            ? `rgba(248, ${Math.round(113 * (1 - d) + 68 * d)}, ${Math.round(113 * (1 - d) + 68 * d)}, 0.9)`
+            : `rgba(${Math.round(220 * (1 - d) + 153 * d)}, ${Math.round(38 * (1 - d) + 15 * d)}, ${Math.round(38 * (1 - d) + 25 * d)}, 0.88)`;
+        };
+
+        ctx.save();
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        const labelCandidates = [];
+
+        for (const group of contours) {
+          const lvl = group.level;
+          if (lvl < 468 || lvl > 600) continue;
+          const isRef = lvl === refLevel;
+          const stroke = colorFor(lvl);
+
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = isRef ? 3.0 : (lvl % 12 === 0 ? 1.5 : 1.1);
+          ctx.setLineDash(isRef ? [] : (lvl < refLevel ? [7, 4] : [4, 3]));
+          ctx.beginPath();
+
+          for (const path of group.paths) {
+            let accLen = 0;
+            let ptsPrev = [0, 0];
+            const pts = path.map(([lon, lat], i) => {
+              const pt = projectFn(lon, lat);
+              if (i > 0) accLen += Math.hypot(pt[0] - ptsPrev[0], pt[1] - ptsPrev[1]);
+              ptsPrev = pt;
+              return pt;
+            });
+            if (pts.length < 2) continue;
+
+            ctx.moveTo(pts[0][0], pts[0][1]);
+            for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+
+            if ((isRef || lvl % 12 === 0) && accLen >= 160) {
+              let walk = 0;
+              const target = accLen * 0.52;
+              for (let i = 1; i < pts.length; i++) {
+                const dx = pts[i][0] - pts[i - 1][0];
+                const dy = pts[i][1] - pts[i - 1][1];
+                const seg = Math.hypot(dx, dy);
+                if (walk + seg >= target) {
+                  const mx = (pts[i][0] + pts[i - 1][0]) * 0.5;
+                  const my = (pts[i][1] + pts[i - 1][1]) * 0.5;
+                  if (mx > 36 && mx < w - 36 && my > 36 && my < h - 90) {
+                    let ang = Math.atan2(dy, dx);
+                    if (ang > Math.PI / 2) ang -= Math.PI;
+                    if (ang < -Math.PI / 2) ang += Math.PI;
+                    labelCandidates.push({ lvl, isRef, stroke, x: mx, y: my, ang, len: accLen });
+                  }
+                  break;
+                }
+                walk += seg;
+              }
+            }
+          }
+          ctx.stroke();
+        }
+
+        // Non-overlapping inline contour labels
+        labelCandidates.sort((a, b) => (b.isRef - a.isRef) || (b.len - a.len));
+        const placed = [];
+        ctx.setLineDash([]);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (const c of labelCandidates) {
+          if (placed.some((p) => Math.hypot(p.x - c.x, p.y - c.y) < 130)) continue;
+          placed.push(c);
+          ctx.save();
+          ctx.translate(c.x, c.y);
+          ctx.rotate(c.ang);
+          ctx.font = c.isRef
+            ? "800 11.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+            : "700 10px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+          ctx.strokeStyle = halo;
+          ctx.lineWidth = 4.0;
+          ctx.strokeText(String(c.lvl), 0, 0);
+          ctx.fillStyle = c.stroke;
+          ctx.fillText(String(c.lvl), 0, 0);
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+
+      // =========================================================================
       // Custom Vector Canvas Layer for High / Low Pressure Badges
       // =========================================================================
       const HlCanvasLayer = L.Layer.extend({
@@ -2130,6 +2316,7 @@
       });
 
       const gridLayer = new GridCanvasLayer().addTo(map);
+      const thicknessLayer = new ThicknessCanvasLayer().addTo(map);
       const mslpLayer = new MslpCanvasLayer().addTo(map);
       const hlLayer = new HlCanvasLayer().addTo(map);
       const stationsLayer = new StationValuesCanvasLayer().addTo(map);
@@ -2182,17 +2369,52 @@
         if (state.boundaryLayers.coast) {
           state.boundaryLayers.coast.setStyle({ color: c.coast, opacity: 0.92 });
         }
+        thicknessLayer.redraw();
         mslpLayer.redraw();
         hlLayer.redraw();
         stationsLayer.redraw();
       }
 
+      async function fetchBoundaryJson(key) {
+        const primary = BOUNDARY_URLS[key];
+        try {
+          const r = await fetch(primary);
+          if (r.ok) return await r.json();
+          console.warn(`Boundary ${key} returned HTTP ${r.status} from ${primary}`);
+        } catch (err) {
+          console.warn(`Boundary ${key} failed from ${primary}:`, err);
+        }
+        const fallback = BOUNDARY_FALLBACK_URLS[key];
+        if (!fallback) throw new Error(`No fallback URL for boundary ${key}`);
+        const rf = await fetch(fallback);
+        if (!rf.ok) throw new Error(`Fallback HTTP ${rf.status} for boundary ${key}`);
+        return await rf.json();
+      }
+
+      function filterNonUsAdmin1(geo) {
+        if (!geo || !Array.isArray(geo.features)) return geo;
+        const isUsa = (p) => {
+          if (!p) return false;
+          const codes = [p.adm0_a3, p.ADM0_A3, p.sr_adm0_a3, p.SR_ADM0_A3, p.sov_a3, p.SOV_A3];
+          if (codes.some((v) => typeof v === "string" && v.toUpperCase() === "USA")) return true;
+          const iso = [p.iso_a2, p.ISO_A2];
+          if (iso.some((v) => typeof v === "string" && v.toUpperCase() === "US")) return true;
+          const names = [p.adm0_name, p.ADM0_NAME];
+          if (names.some((v) => typeof v === "string" && v.toLowerCase().includes("united states"))) return true;
+          return false;
+        };
+        return {
+          type: "FeatureCollection",
+          features: geo.features.filter((f) => !isUsa(f.properties)),
+        };
+      }
+
       async function loadBoundaries() {
         try {
           const [worldTopo, statesTopo, countiesTopo] = await Promise.all([
-            fetch(BOUNDARY_URLS.worldCountries).then((r) => r.json()),
-            fetch(BOUNDARY_URLS.usStates).then((r) => r.json()),
-            fetch(BOUNDARY_URLS.usCounties).then((r) => r.json()),
+            fetchBoundaryJson("worldCountries"),
+            fetchBoundaryJson("usStates"),
+            fetchBoundaryJson("usCounties"),
           ]);
 
           state.geoData.land = topojson.feature(worldTopo, worldTopo.objects.countries);
@@ -2228,13 +2450,14 @@
 
         try {
           const [lakesGeo, coastGeo, admin1Geo] = await Promise.all([
-            fetch(BOUNDARY_URLS.lakes).then((r) => r.json()),
-            fetch(BOUNDARY_URLS.coastline).then((r) => r.json()),
-            fetch(BOUNDARY_URLS.admin1Lines).then((r) => r.json()),
+            fetchBoundaryJson("lakes"),
+            fetchBoundaryJson("coastline"),
+            fetchBoundaryJson("admin1Lines"),
           ]);
+          const admin1Filtered = filterNonUsAdmin1(admin1Geo);
           state.geoData.lakes = lakesGeo;
           state.geoData.coast = coastGeo;
-          state.geoData.admin1 = admin1Geo;
+          state.geoData.admin1 = admin1Filtered;
 
           const c = themeColors();
           state.boundaryLayers.lakes = L.geoJSON(lakesGeo, {
@@ -2247,7 +2470,7 @@
             style: { color: c.coast, weight: 1.0, opacity: 0.92 },
           }).addTo(map);
 
-          state.boundaryLayers.admin1 = L.geoJSON(admin1Geo, {
+          state.boundaryLayers.admin1 = L.geoJSON(admin1Filtered, {
             pane: "statesPane", interactive: false,
             style: { color: c.state, weight: 0.85, opacity: 0.85 },
           }).addTo(map);
@@ -2300,8 +2523,8 @@
         if (state.boundaryLayers.counties) {
           if (showCounties && z >= 5) {
             if (!map.hasLayer(state.boundaryLayers.counties)) map.addLayer(state.boundaryLayers.counties);
-            const w = z >= 8 ? 0.7 : z >= 7 ? 0.55 : 0.35;
-            const op = z >= 7 ? 0.65 : z >= 6 ? 0.45 : 0.3;
+            const w = z >= 7 ? 0.75 : z >= 6 ? 0.6 : 0.45;
+            const op = z >= 7 ? 0.72 : z >= 6 ? 0.58 : 0.45;
             state.boundaryLayers.counties.setStyle({ weight: w, opacity: op });
           } else if (map.hasLayer(state.boundaryLayers.counties)) {
             map.removeLayer(state.boundaryLayers.counties);
@@ -2391,23 +2614,31 @@
 
       function syncSynopticToggleUI() {
         const hasMsl = !!(state.cycle && state.cycle.has_msl !== false && state.currentFrame && state.currentFrame.arrays.msl_hpa);
+        const hasThickness = !!(state.cycle && state.cycle.has_thickness_dam !== false && state.currentFrame && state.currentFrame.arrays.thickness_dam);
         const mslpOn = !!state.mslpByProduct[state.product];
         const hlOn = !!state.hlByProduct[state.product];
+        const thicknessOn = !!state.thicknessByProduct[state.product];
+        const thicknessDisabled = !hasThickness && !!state.currentFrame;
 
         elToggleMslp.checked = mslpOn;
         elToggleHL.checked = hlOn;
+        elToggleThickness.checked = thicknessOn;
         elToggleMslp.disabled = !hasMsl && !!state.currentFrame;
         elToggleHL.disabled = !hasMsl && !!state.currentFrame;
+        elToggleThickness.disabled = thicknessDisabled;
 
         const isPtype = state.product === "ptype";
         elPillMslp.classList.toggle("hidden", !isPtype);
         elPillHL.classList.toggle("hidden", !isPtype);
+        elPillThickness.classList.toggle("hidden", !isPtype);
         elPillDivider.classList.toggle("hidden", !isPtype);
 
         elPillMslp.classList.toggle("on", mslpOn);
         elPillHL.classList.toggle("on", hlOn);
+        elPillThickness.classList.toggle("on", thicknessOn && !thicknessDisabled);
         elPillMslp.disabled = elToggleMslp.disabled;
         elPillHL.disabled = elToggleHL.disabled;
+        elPillThickness.disabled = thicknessDisabled;
       }
 
       function setMslpToggle(val) {
@@ -2421,6 +2652,13 @@
         state.hlByProduct[state.product] = val;
         syncSynopticToggleUI();
         hlLayer.redraw();
+      }
+
+      function setThicknessToggle(val) {
+        state.thicknessByProduct[state.product] = val;
+        syncSynopticToggleUI();
+        thicknessLayer.redraw();
+        renderLegend();
       }
 
       function formatValidTime(iso, stepH) {
@@ -2449,8 +2687,10 @@
 
         if (p === "ptype") {
           elLegendTitle.textContent = "6-Hour Averaged Precip Type & Rate";
+          const hasThickness = !!(state.currentFrame && state.currentFrame.arrays.thickness_dam);
           const mslpTag = state.mslpByProduct.ptype ? " \u00b7 MSLP (4 hPa)" : "";
-          elLegendSub.textContent = `in/hr (6h avg) \u00b7 max: ${state.activeMax.toFixed(2)} in/hr${mslpTag}`;
+          const thicknessTag = (state.thicknessByProduct.ptype && hasThickness) ? " \u00b7 1000\u2013500 dam (6 dam)" : "";
+          elLegendSub.textContent = `in/hr (6h avg) \u00b7 max: ${state.activeMax.toFixed(2)} in/hr${mslpTag}${thicknessTag}`;
 
           elLegendBody.innerHTML = `<div class="ptype-grid">
             ${[
@@ -2574,9 +2814,11 @@
           elTimeReadout.textContent = formatValidTime(latestFrame.header.valid_time_utc, stepH);
 
           recomputeMslp();
+          recomputeThickness();
           syncSynopticToggleUI();
           renderLegend();
           gridLayer.redraw();
+          thicknessLayer.redraw();
           mslpLayer.redraw();
           hlLayer.redraw();
           stationsLayer.redraw();
@@ -2592,6 +2834,7 @@
         state.currentFrame = null;
         state.activeGrid = null;
         state.mslpContours = [];
+        state.thicknessContours = [];
         state.hlCenters = [];
 
         elSlider.max = String(found.steps.length - 1);
@@ -2772,7 +3015,13 @@
           drawGeo(state.geoData.coast, null, tc.coast, 1.1);
         }
         if (document.getElementById("toggle-counties").checked && map.getZoom() >= 5) {
-          drawGeo(state.geoData.counties, null, tc.county, 0.5);
+          const z = map.getZoom();
+          const cw = z >= 7 ? 0.75 : z >= 6 ? 0.6 : 0.45;
+          const cop = z >= 7 ? 0.72 : z >= 6 ? 0.58 : 0.45;
+          ctx.save();
+          ctx.globalAlpha = cop;
+          drawGeo(state.geoData.counties, null, tc.county, cw);
+          ctx.restore();
         }
         if (document.getElementById("toggle-states").checked) {
           drawGeo(state.geoData.statesUs, null, tc.state, 1.1);
@@ -2782,7 +3031,10 @@
           drawGeo(state.geoData.borders, null, tc.border, 1.7);
         }
 
-        // 5. MSLP & H/L
+        // 5. 1000-500 dam Thickness, MSLP & H/L
+        if (state.thicknessByProduct[state.product] && state.thicknessContours.length > 0) {
+          drawThicknessToContext(ctx, state.thicknessContours, proj, outW, headerH + mapH, state.dark);
+        }
         if (state.mslpByProduct[state.product] && state.mslpContours.length > 0) {
           drawMslpToContext(ctx, state.mslpContours, proj, outW, headerH + mapH, state.dark);
         }
@@ -3011,6 +3263,8 @@
       elToggleHL.addEventListener("change", () => setHlToggle(elToggleHL.checked));
       elPillMslp.addEventListener("click", () => setMslpToggle(!state.mslpByProduct[state.product]));
       elPillHL.addEventListener("click", () => setHlToggle(!state.hlByProduct[state.product]));
+      elToggleThickness.addEventListener("change", () => setThicknessToggle(elToggleThickness.checked));
+      elPillThickness.addEventListener("click", () => setThicknessToggle(!state.thicknessByProduct[state.product]));
 
       elOpacity.addEventListener("input", () => {
         state.opacity = parseFloat(elOpacity.value);
