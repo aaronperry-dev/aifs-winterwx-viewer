@@ -1650,7 +1650,6 @@
           const ramp = state.product === "snow" ? SNOW_RAMP : PRECIP_RAMP;
           const smooth = state.renderMode === "smooth";
 
-          // Render at half-resolution when zoomed out for speed, full-res when zoomed in
           const z = this._map.getZoom();
           const stepPx = z >= 6 ? 1 : 2;
           const rw = Math.max(1, Math.ceil(size.x / stepPx));
@@ -1667,6 +1666,9 @@
           const pixelOrigin = this._map.getPixelOrigin();
           const pxOriginX = pixelOrigin.x + topLeft.x;
           const pxOriginY = pixelOrigin.y + topLeft.y;
+
+          // Quantize precip-type rate into 10 crisp bands matching radar/NWP ramps
+          const PTYPE_BINS = 10;
 
           for (let py = 0; py < rh; py++) {
             const wy = pxOriginY + py * stepPx;
@@ -1693,31 +1695,35 @@
               const tx = fx - x0;
               const rx = Math.min(nx - 1, Math.max(0, Math.round(fx)));
 
-              let val;
-              if (smooth) {
-                const i00 = y0 * nx + x0;
-                const i01 = y0 * nx + x1;
-                const i10 = y1 * nx + x0;
-                const i11 = y1 * nx + x1;
-                const v0 = active[i00] * (1 - tx) + active[i01] * tx;
-                const v1 = active[i10] * (1 - tx) + active[i11] * tx;
-                val = v0 * (1 - ty) + v1 * ty;
-              } else {
-                val = active[ry * nx + rx];
-              }
-
               const offIdx = (py * rw + px) * 4;
+
               if (isPtype) {
+                // Keep precip-type discrete (no cross-band smearing)
+                const val = active[ry * nx + rx];
                 if (val < 0.0039) continue;
                 const code = ptypeArr ? ptypeArr[ry * nx + rx] : 0;
                 const lut = PTYPE_LUTS[code];
                 if (!lut) continue;
-                const li = Math.min(127, Math.max(0, Math.round(rateToNorm(val) * 127))) * 3;
-                data[offIdx] = lut[li];
-                data[offIdx + 1] = lut[li + 1];
-                data[offIdx + 2] = lut[li + 2];
+                const norm = rateToNorm(val);
+                const bin = Math.min(PTYPE_BINS - 1, Math.floor(norm * PTYPE_BINS));
+                const idx = Math.min(127, Math.max(0, Math.round(((bin + 0.5) / PTYPE_BINS) * 127))) * 3;
+                data[offIdx] = lut[idx];
+                data[offIdx + 1] = lut[idx + 1];
+                data[offIdx + 2] = lut[idx + 2];
                 data[offIdx + 3] = 242;
               } else {
+                let val;
+                if (smooth) {
+                  const i00 = y0 * nx + x0;
+                  const i01 = y0 * nx + x1;
+                  const i10 = y1 * nx + x0;
+                  const i11 = y1 * nx + x1;
+                  const v0 = active[i00] * (1 - tx) + active[i01] * tx;
+                  const v1 = active[i10] * (1 - tx) + active[i11] * tx;
+                  val = v0 * (1 - ty) + v1 * ty;
+                } else {
+                  val = active[ry * nx + rx];
+                }
                 if (val < ramp[0].min) continue;
                 let rgb = ramp[0].rgb;
                 for (let k = ramp.length - 1; k >= 0; k--) {
