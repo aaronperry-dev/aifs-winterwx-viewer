@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-ECMWF AIFS Single 0.25-deg Byte-Range Snowfall Pipeline
--------------------------------------------------------
+ECMWF AIFS Single 0.25-deg Winter Weather Pipeline
+--------------------------------------------------
 - Fetches 00Z and 12Z operational runs out to F+240h (6-hour steps: 6..240).
 - Pulls ONLY required GRIB2 messages via HTTP Range requests using each step's
   JSON-lines .index sidecar file (1 range request per message; no multipart).
@@ -9,11 +9,23 @@ ECMWF AIFS Single 0.25-deg Byte-Range Snowfall Pipeline
   sequential requests, configurable inter-request delay, Retry-After support,
   exponential backoff with jitter, and mirror fallback (ECMWF -> AWS -> GCS).
 - Dynamically inspects GRIB2 grid origin/scanning/units via ecCodes (handles
-  180-deg dateline-first raw grids and m vs kg m-2 accumulation units).
-- Computes custom thermal/thickness p-type + variable-SLR snowfall AND retains
-  AIFS native `sf` snowfall water equivalent when present in the .index file.
-- Stores each forecast timestep as a DEFLATE-compressed zipped archive of
-  little-endian binary grids (*.bin.zip) for the panable/zoomable web map.
+  180-deg dateline-first raw grids, m vs kg m-2 precip, Pa vs hPa MSLP, K vs C).
+- Classifies 6-hour averaged precipitation type into 4 winter classes:
+    0 = None / Dry / Trace
+    1 = Rain
+    2 = Snow
+    3 = Sleet (Ice Pellets)
+    4 = Freezing Rain
+  using 2m temp, 850 hPa temp, 1000-500 hPa thickness, and (when published in
+  the .index file) 925 hPa & 700 hPa temperatures for warm-nose detection.
+- Stores ultra-compact 6-hourly little-endian binary grids inside fNNN.bin.zip:
+    precip_6h_in (float32le, inches)
+    snow_6h_in   (float32le, inches; AIFS native sf * SLR when available, else p-type * SLR)
+    t2m_c        (float32le, deg C)
+    msl_hpa      (float32le, hPa; optional if missing from index)
+    ptype        (uint8, 0..4)
+  The browser viewer computes 6-hour averaged rate (in/hr), 6/12/24-hour
+  rolling totals, smoothed 4 hPa MSLP isobars, and H/L pressure centers on the fly.
 """
 
 from __future__ import annotations
@@ -22,10 +34,8 @@ import argparse
 import datetime as dt
 import json
 import logging
-import os
 import random
 import shutil
-import sys
 import time
 import zipfile
 from pathlib import Path
@@ -51,19 +61,17 @@ DOMAIN = {
     "lon_max": -64.0,
     "lat_min": 23.0,
     "lat_max": 53.0,
-}  # CONUS + Southern Canada (edit freely; ~121 x 253 grid at 0.25 deg)
+}  # CONUS + Southern Canada (~121 x 253 grid at 0.25 deg)
 
 STEPS = list(range(6, 246, 6))  # 6, 12, ..., 240 (40 six-hourly intervals)
-CYCLES_ALLOWED = (0, 12)        # Only 00Z and 12Z runs
 
-# Polite mirror chain (ECMWF recommends cloud mirrors if portal throttles)
 MIRRORS: List[Tuple[str, str]] = [
     ("ecmwf", "https://data.ecmwf.int/forecasts"),
     ("aws", "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"),
     ("gcs", "https://storage.googleapis.com/ecmwf-open-data"),
 ]
 
-# GRIB2 parameters to byte-range from each 0.25-deg combined step file
+# Required GRIB2 parameters per 0.25-deg step file
 REQUIRED_SPECS = [
     {"key": "tp",    "levtype": "sfc", "param": "tp", "levelist": None},
     {"key": "t2m",   "levtype": "sfc", "param": "2t", "levelist": None},
@@ -72,20 +80,32 @@ REQUIRED_SPECS = [
     {"key": "z500",  "levtype": "pl",  "param": "z",  "levelist": "500"},
 ]
 
-# Optional native AIFS snowfall water equivalent (paramId 144, added in AIFS v1)
+# Optional parameters probed from .index (zero crash if unavailable)
 OPTIONAL_SPECS = [
-    {"key": "sf",    "levtype": "sfc", "param": "sf", "levelist": None},
+    {"key": "msl",  "levtype": "sfc", "param": "msl", "levelist": None},
+    {"key": "t925", "levtype": "pl",  "param": "t",   "levelist": "925"},
+    {"key": "t700", "levtype": "pl",  "param": "t",   "levelist": "700"},
+    {"key": "sf",   "levtype": "sfc", "param": "sf",  "levelist": None},
 ]
 
-# Fraction of mixed precip (code 2) counted as snow water equivalent
-MIX_SNOW_FRACTION = 0.5
-# Standard gravity for geopotential -> geopotential height (m)
+# Snow-equivalent fraction for sleet when falling back to thermal p-type totals
+SLEET_SNOW_FRACTION = 0.25
 GRAVITY = 9.80665
-# Millimeters to inches
 MM_TO_IN = 0.03937007874015748
 
+# Precip type code table (shared contract with docs/index.html)
+# 0 = Dry/Trace, 1 = Rain, 2 = Snow, 3 = Sleet (Ice Pellets), 4 = Freezing Rain
+PTYPE_DRY = 0
+PTYPE_RAIN = 1
+PTYPE_SNOW = 2
+PTYPE_SLEET = 3
+PTYPE_FRZR = 4
+
+# Minimum 6-hour liquid accumulation (mm) to classify precip type (~0.004 in/hr * 6h)
+WET_6H_THRESHOLD_MM = 0.6  # 0.1 mm/hr = 0.0039 in/hr -> 0.6 mm/6h (keeps light snow visible)
+
 USER_AGENT = (
-    "aifs-winterwx-viewer/1.0 "
+    "aifs-winterwx-viewer/2.0 "
     "(+https://aaronperry-dev.github.io/aifs-winterwx-viewer/; polite sequential byte-range client)"
 )
 
@@ -119,7 +139,6 @@ class RateLimitedSession:
         self.total_requests = 0
 
         self.session = requests.Session()
-        # Keep pool strictly to 1 connection so we never burst parallel sockets
         adapter = HTTPAdapter(pool_connections=1, pool_maxsize=1, max_retries=0)
         self.session.mount("https://", adapter)
         self.session.mount("http://", adapter)
@@ -167,7 +186,6 @@ class RateLimitedSession:
                 self.total_bytes += len(resp.content)
                 return resp
 
-            # Throttling / transient server statuses (429, 503 Slow Down, 5xx)
             if resp.status_code in (429, 500, 502, 503, 504):
                 if attempt >= self.max_retries:
                     raise RuntimeError(
@@ -310,7 +328,7 @@ def fetch_byte_range(
 
 
 # ---------------------------------------------------------------------------
-# GRIB2 Decoding & Normalization (ecCodes in-memory)
+# GRIB2 Decoding & Unit Normalization (ecCodes in-memory)
 # ---------------------------------------------------------------------------
 def decode_grib2_message(
     raw_bytes: bytes, domain: dict
@@ -348,7 +366,6 @@ def decode_grib2_message(
 
     grid = vals.reshape((nj, ni))
 
-    # Build exact coordinate axes from GRIB header (handles dateline 180-deg origin!)
     lons_raw = lon0 + (-di if i_neg else di) * np.arange(ni, dtype=np.float64)
     lons_norm = ((lons_raw + 180.0) % 360.0) - 180.0
     lon_order = np.argsort(lons_norm)
@@ -362,7 +379,6 @@ def decode_grib2_message(
     else:
         lats_desc = lats_raw
 
-    # Subset to target domain
     lat_mask = (lats_desc <= domain["lat_max"]) & (lats_desc >= domain["lat_min"])
     lon_mask = (lons_asc >= domain["lon_min"]) & (lons_asc <= domain["lon_max"])
 
@@ -387,14 +403,30 @@ def precip_to_mm(arr: np.ndarray, units: str) -> np.ndarray:
     u = units.strip().lower()
     clean = np.nan_to_num(arr, nan=0.0)
     if "kg" in u:
-        return clean  # kg m-2 == mm
+        return clean
     if u in ("m", "m of water equivalent") or (u.startswith("m") and "mm" not in u):
         return clean * 1000.0
     return clean
 
 
+def temp_to_c(arr: np.ndarray, units: str) -> np.ndarray:
+    """Convert temperature safely to degrees Celsius."""
+    u = units.strip().lower()
+    if u in ("k", "kelvin") or (u == "" and float(np.nanmean(arr)) > 100.0):
+        return arr - 273.15
+    return arr
+
+
+def pressure_to_hpa(arr: np.ndarray, units: str) -> np.ndarray:
+    """Convert MSL pressure safely to hectopascals (hPa / mb)."""
+    u = units.strip().lower()
+    if u in ("pa", "pascal") or (u not in ("hpa", "mb") and float(np.nanmean(arr)) > 2000.0):
+        return arr / 100.0
+    return arr
+
+
 # ---------------------------------------------------------------------------
-# Meteorological Computations (P-Type & Variable SLR)
+# Meteorological Computations (4-Class Winter P-Type & Variable SLR)
 # ---------------------------------------------------------------------------
 def compute_slr(t2m_c: np.ndarray) -> np.ndarray:
     """Smooth piecewise-linear Snow-to-Liquid Ratio ramp based on 2m temp (C)."""
@@ -403,30 +435,75 @@ def compute_slr(t2m_c: np.ndarray) -> np.ndarray:
     return np.interp(t2m_c, xp, fp)
 
 
-def classify_ptype(
+def classify_ptype_4class(
     tp_6h_mm: np.ndarray,
     t2m_c: np.ndarray,
     t850_c: np.ndarray,
     thickness_m: np.ndarray,
+    t925_c: Optional[np.ndarray] = None,
+    t700_c: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """
-    Classify 6-hour precipitation type:
-      0 = dry / trace (< 0.1 mm)
-      1 = rain
-      2 = mix / sleet / transition
-      3 = snow
+    Classify 6-hour averaged precipitation type into 4 winter classes:
+      0 = None / Dry / Trace (< WET_6H_THRESHOLD_MM)
+      1 = Rain
+      2 = Snow
+      3 = Sleet (Ice Pellets)
+      4 = Freezing Rain
+
+    Uses 2m temperature, 850 hPa temperature, 1000-500 hPa thickness, and
+    optional 925 hPa / 700 hPa temperatures to identify elevated warm noses
+    above a sub-freezing surface layer.
     """
-    ptype = np.zeros(tp_6h_mm.shape, dtype=np.uint8)
-    wet = tp_6h_mm >= 0.1
+    ptype = np.full(tp_6h_mm.shape, PTYPE_DRY, dtype=np.uint8)
+    wet = tp_6h_mm >= WET_6H_THRESHOLD_MM
     if not np.any(wet):
         return ptype
 
-    is_snow = (t2m_c <= 1.5) & (t850_c <= 0.0) & (thickness_m <= 5400.0)
-    is_rain = (t2m_c > 3.0) | ((t850_c > 2.0) & (thickness_m > 5460.0))
+    t925 = t925_c if t925_c is not None else 0.5 * (t2m_c + t850_c)
+    t700 = t700_c if t700_c is not None else (t850_c - 6.0)
+    warm_nose_c = np.maximum(np.maximum(t925, t850_c), t700)
 
-    ptype[wet] = 2  # mix by default inside wet transition zone
-    ptype[wet & is_rain] = 1
-    ptype[wet & is_snow] = 3
+    # Default wet classification is Rain (1)
+    ptype[wet] = PTYPE_RAIN
+
+    # Pure / wet Snow: sub-freezing aloft with cold or marginal surface layer
+    is_snow = (
+        (t2m_c <= 1.4)
+        & (warm_nose_c <= 0.5)
+        & (t850_c <= 0.0)
+        & (thickness_m <= 5400.0)
+    )
+
+    # Elevated warm nose over a sub-freezing surface layer -> Sleet vs Freezing Rain
+    has_warm_nose_over_cold_sfc = (t2m_c <= 0.2) & (warm_nose_c > 0.5)
+    # Freezing rain favored when warm nose fully melts hydrometeors and surface cold layer is shallow
+    is_frzr = has_warm_nose_over_cold_sfc & (
+        ((t850_c >= 2.2) | (t700 >= 2.0) | (thickness_m >= 5460.0))
+        & (t2m_c > -3.0)
+        & (t925 > -1.2)
+    )
+    # Sleet favored when warm nose is weaker OR deep/cold low-level wedge refreezes droplets
+    is_sleet = (has_warm_nose_over_cold_sfc & ~is_frzr) | (
+        (t2m_c > 0.2)
+        & (t2m_c <= 1.8)
+        & (t850_c <= 0.0)
+        & (thickness_m <= 5420.0)
+        & ~is_snow
+    )
+
+    # Marginal cold-surface rain/snow boundary (t_sfc ~1.4..2.0 with cold column)
+    is_sleet = is_sleet | (
+        (t2m_c <= 0.5)
+        & (thickness_m > 5400.0)
+        & (thickness_m <= 5440.0)
+        & ~is_frzr
+        & ~is_snow
+    )
+
+    ptype[wet & is_snow] = PTYPE_SNOW
+    ptype[wet & is_sleet] = PTYPE_SLEET
+    ptype[wet & is_frzr] = PTYPE_FRZR
     return ptype
 
 
@@ -438,7 +515,7 @@ def write_step_bin_zip(
     header: dict,
     arrays: Dict[str, np.ndarray],
 ) -> int:
-    """Write float32/uint8 little-endian .bin arrays + header.json into a .bin.zip."""
+    """Write float32le/uint8 .bin arrays + header.json into a .bin.zip atomically."""
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = zip_path.with_suffix(".zip.tmp")
     with zipfile.ZipFile(
@@ -509,6 +586,9 @@ def prune_old_cycles(
 # Main Pipeline Execution
 # ---------------------------------------------------------------------------
 def run_pipeline(args: argparse.Namespace) -> None:
+    if args.date and args.cycle == "auto":
+        raise SystemExit("Error: --date requires --cycle 00 or --cycle 12.")
+
     docs_dir = Path(args.docs_dir)
     data_dir = docs_dir / "data"
     manifest_path = data_dir / "manifest.json"
@@ -518,9 +598,6 @@ def run_pipeline(args: argparse.Namespace) -> None:
         min_interval_s=args.min_interval,
         max_retries=args.max_retries,
     )
-
-    if args.date and args.cycle == "auto":
-        raise SystemExit("Error: --date requires --cycle 00 or --cycle 12.")
 
     now_utc = dt.datetime.now(dt.timezone.utc)
     forced_cycle = None if args.cycle == "auto" else int(args.cycle)
@@ -548,14 +625,15 @@ def run_pipeline(args: argparse.Namespace) -> None:
     cycle_dir = data_dir / cycle_id
     prev_tp_cum_mm: Optional[np.ndarray] = None
     prev_sf_cum_mm: Optional[np.ndarray] = None
-    snow_cum_ptype_in: Optional[np.ndarray] = None
-    snow_cum_native_in: Optional[np.ndarray] = None
 
     lons_out: Optional[np.ndarray] = None
     lats_out: Optional[np.ndarray] = None
     dx_out = 0.25
     dy_out = 0.25
+    has_msl = False
     has_native_sf = False
+    has_t925 = False
+    has_t700 = False
     step_files: Dict[str, str] = {}
     total_zip_bytes = 0
 
@@ -569,7 +647,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
 
         step_fields: Dict[str, Tuple[np.ndarray, dict]] = {}
 
-        # Fetch strictly required GRIB messages
+        # Strictly required parameters
         for spec in REQUIRED_SPECS:
             rec = find_index_record(records, spec)
             if rec is None:
@@ -587,7 +665,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
                 dx_out = meta["dx"]
                 dy_out = meta["dy"]
 
-        # Fetch optional native AIFS `sf` if present
+        # Optional parameters (msl, t925, t700, sf)
         for spec in OPTIONAL_SPECS:
             rec = find_index_record(records, spec)
             if rec is not None:
@@ -596,9 +674,16 @@ def run_pipeline(args: argparse.Namespace) -> None:
                 )
                 arr, _, _, meta = decode_grib2_message(raw_msg, DOMAIN)
                 step_fields[spec["key"]] = (arr, meta)
-                has_native_sf = True
+                if spec["key"] == "msl":
+                    has_msl = True
+                elif spec["key"] == "sf":
+                    has_native_sf = True
+                elif spec["key"] == "t925":
+                    has_t925 = True
+                elif spec["key"] == "t700":
+                    has_t700 = True
 
-        # Convert units & compute 6-hourly increments
+        # Total precipitation 6-hour increment (mm)
         tp_raw, tp_meta = step_fields["tp"]
         tp_mm = precip_to_mm(tp_raw, tp_meta["units"])
         if tp_meta["start_step"] == 0 and step_h > 6 and prev_tp_cum_mm is not None:
@@ -610,36 +695,18 @@ def run_pipeline(args: argparse.Namespace) -> None:
                 tp_6h_mm if prev_tp_cum_mm is None else prev_tp_cum_mm + tp_6h_mm
             )
 
-        t2m_c = step_fields["t2m"][0] - 273.15
-        t850_c = step_fields["t850"][0] - 273.15
+        t2m_c = temp_to_c(step_fields["t2m"][0], step_fields["t2m"][1]["units"])
+        t850_c = temp_to_c(step_fields["t850"][0], step_fields["t850"][1]["units"])
+        t925_c = temp_to_c(step_fields["t925"][0], step_fields["t925"][1]["units"]) if "t925" in step_fields else None
+        t700_c = temp_to_c(step_fields["t700"][0], step_fields["t700"][1]["units"]) if "t700" in step_fields else None
         z1000_m = step_fields["z1000"][0] / GRAVITY
         z500_m = step_fields["z500"][0] / GRAVITY
         thickness_m = z500_m - z1000_m
 
         slr = compute_slr(t2m_c)
-        ptype = classify_ptype(tp_6h_mm, t2m_c, t850_c, thickness_m)
+        ptype = classify_ptype_4class(tp_6h_mm, t2m_c, t850_c, thickness_m, t925_c=t925_c, t700_c=t700_c)
 
-        # Custom p-type 6h snowfall water equivalent -> inches
-        swe_6h_ptype_mm = np.where(
-            ptype == 3,
-            tp_6h_mm,
-            np.where(ptype == 2, tp_6h_mm * MIX_SNOW_FRACTION, 0.0),
-        )
-        snow_6h_ptype_in = swe_6h_ptype_mm * slr * MM_TO_IN
-        snow_cum_ptype_in = (
-            snow_6h_ptype_in.copy()
-            if snow_cum_ptype_in is None
-            else snow_cum_ptype_in + snow_6h_ptype_in
-        )
-
-        # Round lightly before float32 packing to improve ZIP compression ratio
-        arrays_to_pack: Dict[str, np.ndarray] = {
-            "snow_cum_ptype": np.round(snow_cum_ptype_in, 2).astype("<f4"),
-            "snow_6h_ptype": np.round(snow_6h_ptype_in, 2).astype("<f4"),
-            "t2m_c": np.round(t2m_c, 1).astype("<f4"),
-            "ptype": ptype.astype(np.uint8),
-        }
-
+        # Unified 6-hour snowfall (inches): native AIFS sf * SLR if available, else p-type SWE * SLR
         if "sf" in step_fields:
             sf_raw, sf_meta = step_fields["sf"]
             sf_mm = precip_to_mm(sf_raw, sf_meta["units"])
@@ -651,14 +718,29 @@ def run_pipeline(args: argparse.Namespace) -> None:
                 prev_sf_cum_mm = sf_mm if sf_meta["start_step"] == 0 else (
                     sf_6h_mm if prev_sf_cum_mm is None else prev_sf_cum_mm + sf_6h_mm
                 )
-            snow_6h_native_in = sf_6h_mm * slr * MM_TO_IN
-            snow_cum_native_in = (
-                snow_6h_native_in.copy()
-                if snow_cum_native_in is None
-                else snow_cum_native_in + snow_6h_native_in
+            snow_6h_in = sf_6h_mm * slr * MM_TO_IN
+            snow_method = "aifs_sf_slr"
+        else:
+            swe_6h_mm = np.where(
+                ptype == PTYPE_SNOW,
+                tp_6h_mm,
+                np.where(ptype == PTYPE_SLEET, tp_6h_mm * SLEET_SNOW_FRACTION, 0.0),
             )
-            arrays_to_pack["snow_cum_native"] = np.round(snow_cum_native_in, 2).astype("<f4")
-            arrays_to_pack["snow_6h_native"] = np.round(snow_6h_native_in, 2).astype("<f4")
+            snow_6h_in = swe_6h_mm * slr * MM_TO_IN
+            snow_method = "thermal_ptype_slr"
+
+        precip_6h_in = tp_6h_mm * MM_TO_IN
+
+        arrays_to_pack: Dict[str, np.ndarray] = {
+            "precip_6h_in": np.round(precip_6h_in, 3).astype("<f4"),
+            "snow_6h_in": np.round(snow_6h_in, 2).astype("<f4"),
+            "t2m_c": np.round(t2m_c, 1).astype("<f4"),
+            "ptype": ptype.astype(np.uint8),
+        }
+
+        if "msl" in step_fields:
+            msl_hpa = pressure_to_hpa(step_fields["msl"][0], step_fields["msl"][1]["units"])
+            arrays_to_pack["msl_hpa"] = np.round(msl_hpa, 1).astype("<f4")
 
         valid_dt = run_dt + dt.timedelta(hours=step_h)
         ny, nx = arrays_to_pack["t2m_c"].shape
@@ -670,12 +752,22 @@ def run_pipeline(args: argparse.Namespace) -> None:
             "nx": int(nx),
             "ny": int(ny),
             "lats_desc": True,
+            "snow_method": snow_method,
+            "ptype_codes": {
+                "0": "none",
+                "1": "rain",
+                "2": "snow",
+                "3": "sleet",
+                "4": "freezing_rain",
+            },
             "fields": {
                 k: {
                     "file": f"{k}.bin",
                     "dtype": "uint8" if v.dtype == np.uint8 else "float32le",
                     "units": (
-                        "code" if k == "ptype" else ("degC" if k == "t2m_c" else "in")
+                        "code" if k == "ptype"
+                        else ("degC" if k == "t2m_c"
+                              else ("hPa" if k == "msl_hpa" else "in"))
                     ),
                 }
                 for k, v in arrays_to_pack.items()
@@ -695,8 +787,12 @@ def run_pipeline(args: argparse.Namespace) -> None:
         "model": "aifs-single",
         "resolution": "0.25deg",
         "source_channel": channel,
+        "schema_version": 2,
+        "has_msl": bool(has_msl),
         "has_native_sf": bool(has_native_sf),
-        "mix_snow_fraction": MIX_SNOW_FRACTION,
+        "has_t925": bool(has_t925),
+        "has_t700": bool(has_t700),
+        "snow_method": "aifs_sf_slr" if has_native_sf else "thermal_ptype_slr",
         "grid": {
             "nx": int(len(lons_out)),
             "ny": int(len(lats_out)),
@@ -715,7 +811,6 @@ def run_pipeline(args: argparse.Namespace) -> None:
         "files": step_files,
     }
 
-    # Replace any existing entry for the same cycle_id
     manifest["cycles"] = [c for c in manifest.get("cycles", []) if c["id"] != cycle_id]
     manifest["cycles"].append(new_entry)
     manifest["updated_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -723,9 +818,13 @@ def run_pipeline(args: argparse.Namespace) -> None:
     save_manifest(manifest_path, manifest)
 
     log.info(
-        "Done! Cycle %s written (%d steps, %.2f MB zipped .bin, %.2f MB byte-ranged across %d reqs).",
+        "Done! Cycle %s written (%d steps, msl=%s, sf=%s, t925=%s, t700=%s, %.2f MB zipped .bin, %.2f MB downloaded across %d reqs).",
         cycle_id,
         len(STEPS),
+        has_msl,
+        has_native_sf,
+        has_t925,
+        has_t700,
         total_zip_bytes / (1024 * 1024),
         client.total_bytes / (1024 * 1024),
         client.total_requests,
@@ -733,7 +832,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Fetch AIFS 00Z/12Z snowfall grids via byte-range.")
+    p = argparse.ArgumentParser(description="Fetch AIFS 00Z/12Z winter weather grids via byte-range.")
     p.add_argument("--docs-dir", default="docs", help="GitHub Pages docs directory.")
     p.add_argument("--cycle", choices=["auto", "00", "12"], default="auto", help="Run cycle.")
     p.add_argument("--date", default=None, help="Force UTC date YYYY-MM-DD (requires --cycle 00|12).")

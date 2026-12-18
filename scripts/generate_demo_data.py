@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Generate synthetic zipped .bin forecast files (00Z & 12Z out to F+240h) so you
-can preview and test the interactive panable/zoomable basemap locally before
-running the live ECMWF GitHub Actions workflow.
+Generate synthetic zipped .bin forecast files (00Z & 12Z out to F+240h) using
+schema v2 (precip_6h_in, snow_6h_in, t2m_c, msl_hpa, and 4-class ptype:
+Rain=1, Snow=2, Sleet=3, Freezing Rain=4) so you can preview every layer,
+color ramp, rolling window (6h/12h/24h), MSLP isobar, and H/L center locally.
 """
 
 import datetime as dt
@@ -14,6 +15,7 @@ import numpy as np
 DOCS_DIR = Path("docs")
 DATA_DIR = DOCS_DIR / "data"
 STEPS = list(range(6, 246, 6))
+MM_TO_IN = 0.03937007874015748
 
 
 def generate_cycle(run_dt: dt.datetime, phase_shift: float) -> dict:
@@ -26,48 +28,71 @@ def generate_cycle(run_dt: dt.datetime, phase_shift: float) -> dict:
     lats = np.arange(53.0, 22.75, -0.25)
     lon_g, lat_g = np.meshgrid(lons, lats)
 
-    snow_cum = np.zeros_like(lon_g, dtype=np.float64)
-    snow_cum_nat = np.zeros_like(lon_g, dtype=np.float64)
     files = {}
     total_bytes = 0
 
     for step_h in STEPS:
         t = step_h / 240.0
-        # Two moving synthetic winter storm tracks
-        cx1 = -102.0 + 36.0 * t + phase_shift
-        cy1 = 38.0 + 7.5 * np.sin(t * np.pi * 1.1)
-        storm1 = 18.0 * np.exp(-((lon_g - cx1) ** 2 / 48.0 + (lat_g - cy1) ** 2 / 14.0))
 
-        t2 = max(0.0, t - 0.35)
-        cx2 = -124.0 + 62.0 * t2
-        cy2 = 43.0 - 4.0 * np.sin(t2 * np.pi)
-        storm2 = 14.0 * np.exp(-((lon_g - cx2) ** 2 / 36.0 + (lat_g - cy2) ** 2 / 10.0)) if t > 0.35 else 0.0
+        # Primary moving surface cyclone (Low) & broad anticyclone (High)
+        lx1 = -104.0 + 38.0 * t + phase_shift
+        ly1 = 38.5 + 6.5 * np.sin(t * np.pi * 1.15)
+        hx1 = -114.0 + 32.0 * t - 0.5 * phase_shift
+        hy1 = 46.5 - 4.0 * np.cos(t * np.pi)
+        hx2 = -79.0 + 18.0 * t
+        hy2 = 33.5 + 3.0 * np.sin(t * np.pi)
 
-        tp_6h_mm = (storm1 + storm2) * 0.22
-        t2m_c = 16.0 - 0.85 * (lat_g - 24.0) - 4.0 * np.cos(t * 2.0 * np.pi)
-        is_snow = (t2m_c <= 1.0)
-        is_mix = (t2m_c > 1.0) & (t2m_c <= 3.0)
-        is_rain = (t2m_c > 3.0)
+        # Secondary late-period system
+        lx2 = -124.0 + 60.0 * max(0.0, t - 0.30)
+        ly2 = 43.0 - 4.0 * np.sin(max(0.0, t - 0.30) * np.pi)
+        low2 = -14.0 * np.exp(-((lon_g - lx2) ** 2 / 70.0 + (lat_g - ly2) ** 2 / 26.0)) if t > 0.30 else 0.0
+
+        msl_hpa = (
+            1016.0
+            - 20.0 * np.exp(-((lon_g - lx1) ** 2 / 85.0 + (lat_g - ly1) ** 2 / 32.0))
+            + 19.0 * np.exp(-((lon_g - hx1) ** 2 / 140.0 + (lat_g - hy1) ** 2 / 55.0))
+            + 10.0 * np.exp(-((lon_g - hx2) ** 2 / 160.0 + (lat_g - hy2) ** 2 / 60.0))
+            + low2
+            + 2.5 * np.sin((lon_g + 90.0) * 0.06 + t * 2.0)
+        )
+
+        # Precipitation bands tied to both cyclones
+        p1 = 22.0 * np.exp(-((lon_g - (lx1 + 3.5)) ** 2 / 38.0 + (lat_g - (ly1 + 0.8)) ** 2 / 14.0))
+        p1_comma = 14.0 * np.exp(-((lon_g - (lx1 - 2.5)) ** 2 / 26.0 + (lat_g - (ly1 + 3.2)) ** 2 / 10.0))
+        p2 = (18.0 * np.exp(-((lon_g - lx2) ** 2 / 34.0 + (lat_g - ly2) ** 2 / 12.0))) if t > 0.30 else 0.0
+        # Add Gulf/Southeast warm rain band
+        p3 = 16.0 * np.exp(-((lon_g - (-83.0 + 10.0 * t)) ** 2 / 65.0 + (lat_g - 29.0) ** 2 / 10.0))
+        tp_6h_mm = (p1 + p1_comma + p2 + p3) * 0.72
+
+        # Realistic surface temp & elevated warm nose crossing storm center
+        t2m_c = 15.0 - 0.88 * (lat_g - 24.0) - 3.5 * np.cos(t * 2.0 * np.pi)
+        # Warm nose protrudes slightly north of surface 0C line ahead of low
+        warm_nose_c = t2m_c + 4.8 * np.exp(-((lon_g - (lx1 + 4.0)) ** 2 / 48.0 + (lat_g - (ly1 + 2.5)) ** 2 / 9.0))
 
         ptype = np.zeros_like(tp_6h_mm, dtype=np.uint8)
-        wet = tp_6h_mm >= 0.15
+        wet = tp_6h_mm >= 0.6
+
+        is_snow = (t2m_c <= 1.2) & (warm_nose_c <= 0.5)
+        is_frzr = (t2m_c <= 0.0) & (warm_nose_c > 2.2) & (t2m_c > -4.5)
+        is_sleet = (t2m_c <= 0.4) & (warm_nose_c > 0.5) & ~is_frzr
+        is_rain = ~is_snow & ~is_sleet & ~is_frzr
+
         ptype[wet & is_rain] = 1
-        ptype[wet & is_mix] = 2
-        ptype[wet & is_snow] = 3
+        ptype[wet & is_snow] = 2
+        ptype[wet & is_sleet] = 3
+        ptype[wet & is_frzr] = 4
 
         slr = np.interp(t2m_c, [-18, -12, -6, -1, 2], [20, 16, 12, 9, 6])
-        s6 = np.where(ptype == 3, tp_6h_mm, np.where(ptype == 2, tp_6h_mm * 0.5, 0.0)) * slr * 0.03937
-        s6_nat = np.where(is_snow | (is_mix & (t2m_c < 1.8)), tp_6h_mm * 0.92, 0.0) * slr * 0.03937
-        snow_cum += s6
-        snow_cum_nat += s6_nat
+        swe_mm = np.where(ptype == 2, tp_6h_mm, np.where(ptype == 3, tp_6h_mm * 0.25, 0.0))
+        snow_6h_in = swe_mm * slr * MM_TO_IN
+        precip_6h_in = tp_6h_mm * MM_TO_IN
 
         valid_dt = run_dt + dt.timedelta(hours=step_h)
         payload = {
-            "snow_cum_ptype": np.round(snow_cum, 2).astype("<f4"),
-            "snow_6h_ptype": np.round(s6, 2).astype("<f4"),
-            "snow_cum_native": np.round(snow_cum_nat, 2).astype("<f4"),
-            "snow_6h_native": np.round(s6_nat, 2).astype("<f4"),
+            "precip_6h_in": np.round(precip_6h_in, 3).astype("<f4"),
+            "snow_6h_in": np.round(snow_6h_in, 2).astype("<f4"),
             "t2m_c": np.round(t2m_c, 1).astype("<f4"),
+            "msl_hpa": np.round(msl_hpa, 1).astype("<f4"),
             "ptype": ptype,
         }
         ny, nx = t2m_c.shape
@@ -80,11 +105,23 @@ def generate_cycle(run_dt: dt.datetime, phase_shift: float) -> dict:
             "ny": int(ny),
             "lats_desc": True,
             "demo": True,
+            "snow_method": "thermal_ptype_slr",
+            "ptype_codes": {
+                "0": "none",
+                "1": "rain",
+                "2": "snow",
+                "3": "sleet",
+                "4": "freezing_rain",
+            },
             "fields": {
                 k: {
                     "file": f"{k}.bin",
                     "dtype": "uint8" if v.dtype == np.uint8 else "float32le",
-                    "units": "code" if k == "ptype" else ("degC" if k == "t2m_c" else "in"),
+                    "units": (
+                        "code" if k == "ptype"
+                        else ("degC" if k == "t2m_c"
+                              else ("hPa" if k == "msl_hpa" else "in"))
+                    ),
                 }
                 for k, v in payload.items()
             },
@@ -105,8 +142,12 @@ def generate_cycle(run_dt: dt.datetime, phase_shift: float) -> dict:
         "model": "aifs-single (DEMO)",
         "resolution": "0.25deg",
         "source_channel": "synthetic-demo",
-        "has_native_sf": True,
-        "mix_snow_fraction": 0.5,
+        "schema_version": 2,
+        "has_msl": True,
+        "has_native_sf": False,
+        "has_t925": True,
+        "has_t700": True,
+        "snow_method": "thermal_ptype_slr",
         "grid": {
             "nx": int(len(lons)),
             "ny": int(len(lats)),
