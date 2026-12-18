@@ -713,10 +713,13 @@ def run_pipeline(args: argparse.Namespace) -> None:
 
         precip_6h_in = tp_6h_mm * MM_TO_IN
 
+        thickness_dam = (z500_m - z1000_m) / 10.0
+
         arrays_to_pack: Dict[str, np.ndarray] = {
             "precip_6h_in": np.round(precip_6h_in, 3).astype("<f4"),
             "snow_6h_in": np.round(snow_6h_in, 2).astype("<f4"),
             "t2m_c": np.round(t2m_c, 1).astype("<f4"),
+            "thickness_dam": np.round(thickness_dam, 1).astype("<f4"),
             "ptype": ptype.astype(np.uint8),
             "ptype_mix": ptype_mix.astype(np.uint8),
         }
@@ -751,8 +754,9 @@ def run_pipeline(args: argparse.Namespace) -> None:
                     "units": (
                         "flag" if k == "ptype_mix"
                         else ("code" if k == "ptype"
-                              else ("degC" if k == "t2m_c"
-                                    else ("hPa" if k == "msl_hpa" else "in")))
+                              else ("dam" if k == "thickness_dam"
+                                    else ("degC" if k == "t2m_c"
+                                          else ("hPa" if k == "msl_hpa" else "in"))))
                     ),
                 }
                 for k, v in arrays_to_pack.items()
@@ -772,7 +776,8 @@ def run_pipeline(args: argparse.Namespace) -> None:
         "model": "aifs-single",
         "resolution": "0.25deg",
         "source_channel": channel,
-        "schema_version": 3,
+        "schema_version": 4,
+        "has_thickness_dam": True,
         "has_msl": bool(has_msl),
         "has_native_sf": bool(has_native_sf),
         "has_d2m": bool(has_d2m),
