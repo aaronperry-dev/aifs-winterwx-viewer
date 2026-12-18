@@ -1,4 +1,7 @@
-// Wire 1000-500 hPa thickness toggle & rendering into AIFS Winter Weather Viewer
+// Reusable ES module helper to wire the 1000-500 hPa thickness pill button
+// (#pill-thickness) and Layers checkbox (#toggle-thickness-dam) into the
+// AIFS Winter Weather Viewer using drawThicknessContours from thickness_contours.js.
+// Note: docs/index.html currently runs the equivalent inline ThicknessCanvasLayer.
 import { drawThicknessContours } from "./thickness_contours.js";
 
 export function initThicknessToggle(opts = {}) {

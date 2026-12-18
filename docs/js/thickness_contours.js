@@ -1,6 +1,8 @@
 // 1000-500 hPa thickness contour renderer for AIFS Winter Weather Viewer
-// Standardized convention: 6 dam (60 m) interval, 540 dam thickest reference,
-// dashed blue (< 540 dam) and red (> 540 dam).
+// Standardized convention: 6 dam (60 m) interval (468-600 dam), solid bold
+// purple 540 dam reference (#5b21b6 light / #c084fc dark), dashed blue
+// (< 540 dam), dashed red (> 540 dam); labels on 540 and 12 dam multiples.
+// Standalone ES module matching the inline ThicknessCanvasLayer renderer in docs/index.html.
 
 export function smoothGrid2D(grid, nx, ny, passes = 1) {
   let src = Float32Array.from(grid);
