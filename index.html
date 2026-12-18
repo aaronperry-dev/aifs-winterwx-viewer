@@ -1,0 +1,3561 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AIFS Winter Weather Viewer</title>
+  <meta name="description" content="Interactive 00Z/12Z ECMWF AIFS Single 0.25° winter weather viewer: Birk-Bourgouin 6-hour averaged precip type with MSLP, H/L centers, and 1000-500 hPa thickness (540 dam), plus 6/12/24-hour and cumulative snowfall (DGZ/omega/Tw SLR) and precipitation totals with station values." />
+  <link rel="canonical" href="https://aaronperry-dev.github.io/aifs-winterwx-viewer/" />
+  <meta property="og:title" content="AIFS Winter Weather Viewer" />
+  <meta property="og:description" content="Interactive 00Z/12Z ECMWF AIFS 240-hour precip type (Birk-Bourgouin), MSLP, 1000-500 hPa thickness, DGZ-SLR snowfall, and precipitation viewer." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://aaronperry-dev.github.io/aifs-winterwx-viewer/" />
+  <link
+    rel="stylesheet"
+    href="vendor/leaflet.css"
+  />
+  <style>
+    :root {
+      --bg-ocean: #cfe4f2;
+      --bg-land: #ffffff;
+      --surface: #ffffff;
+      --surface-soft: rgba(255, 255, 255, 0.96);
+      --ink: #0f172a;
+      --ink-muted: #475569;
+      --ink-subtle: #64748b;
+      --border: #cbd5e1;
+      --border-strong: #94a3b8;
+      --accent: #1d5fa7;
+      --accent-hover: #174c86;
+      --accent-soft: #e8f1fb;
+      --shadow: 0 2px 10px rgba(15, 23, 42, 0.12);
+      --shadow-lg: 0 8px 28px rgba(15, 23, 42, 0.18);
+      --label-halo: #ffffff;
+      --state-label-fill: #ffffff;
+      --state-label-halo: #334155;
+      --city-text: #0f172a;
+    }
+
+    body.theme-dark {
+      --bg-ocean: #0b1623;
+      --bg-land: #1e293b;
+      --surface: #111c2d;
+      --surface-soft: rgba(17, 28, 45, 0.95);
+      --ink: #f1f5f9;
+      --ink-muted: #cbd5e1;
+      --ink-subtle: #94a3b8;
+      --border: #334155;
+      --border-strong: #475569;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --accent-soft: rgba(59, 130, 246, 0.18);
+      --shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+      --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.6);
+      --label-halo: #0f172a;
+      --state-label-fill: #e2e8f0;
+      --state-label-halo: #0b1120;
+      --city-text: #f8fafc;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg-ocean);
+      color: var(--ink);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ---------------- Top Application Chrome (matching clean viewer aesthetic) ---------------- */
+    .topbar {
+      position: relative;
+      z-index: 1000;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+      padding: 8px 14px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+
+    .topbar-row-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .title-group {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .title-group h1 {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 750;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+    }
+
+    .run-meta {
+      font-size: 0.72rem;
+      color: var(--ink-subtle);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .btn-ghost {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      border-radius: 7px;
+      padding: 4px 10px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+
+    .btn-ghost:hover {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+
+    .btn-ghost.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .controls-grid {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 8px 10px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .field label {
+      font-size: 0.62rem;
+      font-weight: 700;
+      letter-spacing: 0.055em;
+      text-transform: uppercase;
+      color: var(--ink-subtle);
+      padding-left: 2px;
+    }
+
+    .field select {
+      height: 32px;
+      padding: 0 26px 0 9px;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 0.8rem;
+      font-weight: 550;
+      cursor: pointer;
+      outline: none;
+      transition: border-color 0.12s, box-shadow 0.12s;
+    }
+
+    .field select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+
+    .field select:disabled {
+      opacity: 0.58;
+      cursor: not-allowed;
+    }
+
+    .btn-icon-round {
+      width: 28px;
+      height: 28px;
+      margin-bottom: 2px;
+      border-radius: 50%;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink-muted);
+      font-family: Georgia, serif;
+      font-style: italic;
+      font-weight: 700;
+      font-size: 0.84rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .btn-icon-round:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .chips-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .menu-wrap {
+      position: relative;
+    }
+
+    .menu-wrap summary {
+      list-style: none;
+      user-select: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .menu-wrap summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .menu-wrap[open] summary {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .popover-panel {
+      position: absolute;
+      left: 0;
+      top: 34px;
+      min-width: 225px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      z-index: 1200;
+    }
+
+    .popover-panel .section-tag {
+      font-size: 0.62rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.055em;
+      color: var(--ink-subtle);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 3px;
+      margin-top: 2px;
+    }
+
+    .popover-panel label.check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.78rem;
+      color: var(--ink);
+      cursor: pointer;
+    }
+
+    .popover-panel label.check-row input {
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .display-row {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-size: 0.76rem;
+      color: var(--ink);
+    }
+
+    .display-row span {
+      display: flex;
+      justify-content: space-between;
+      font-weight: 600;
+    }
+
+    .display-row select {
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 0.76rem;
+      padding: 0 6px;
+    }
+
+    .pill-divider {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+      margin: 0 2px;
+    }
+
+    .toggle-pill {
+      appearance: none;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink-muted);
+      font-size: 0.73rem;
+      font-weight: 650;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.12s;
+    }
+
+    .toggle-pill .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--border-strong);
+    }
+
+    .toggle-pill.on {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .toggle-pill.on .dot {
+      background: var(--accent);
+    }
+
+    .toggle-pill.hl-pill.on .dot {
+      background: linear-gradient(90deg, #0033cc 50%, #dc2626 50%);
+    }
+
+    .toggle-pill.tw2m-pill.on .dot {
+      background: #ec4899;
+      box-shadow: 0 0 0 2px rgba(236, 72, 153, 0.25);
+    }
+    .toggle-pill.twaloft-pill.on .dot {
+      background: #f97316;
+      box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.25);
+    }
+    .toggle-pill.thickness-pill.on .dot {
+      background: linear-gradient(90deg, #2563eb 50%, #dc2626 50%);
+    }
+
+    /* ---------------- Map Viewport ---------------- */
+    .map-stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+    }
+
+    #map {
+      height: 100%;
+      width: 100%;
+      background: var(--bg-ocean);
+    }
+
+    /* Crisp rounded Leaflet zoom buttons matching screenshot */
+    .leaflet-top.leaflet-left {
+      top: 10px;
+      left: 10px;
+    }
+
+    .leaflet-bar {
+      border: 1px solid var(--border) !important;
+      border-radius: 8px !important;
+      overflow: hidden;
+      box-shadow: var(--shadow) !important;
+    }
+
+    .leaflet-bar a {
+      background: var(--surface) !important;
+      color: var(--ink) !important;
+      border-bottom-color: var(--border) !important;
+      width: 30px !important;
+      height: 30px !important;
+      line-height: 29px !important;
+      font-size: 16px !important;
+      font-weight: 700 !important;
+    }
+
+    .leaflet-bar a:hover {
+      background: var(--accent-soft) !important;
+      color: var(--accent) !important;
+    }
+
+    /* View Preset Buttons (CONUS / NE) stacked under zoom */
+    .view-presets {
+      position: absolute;
+      left: 10px;
+      top: 82px;
+      z-index: 800;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .view-presets button {
+      width: 30px;
+      height: 26px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 0.63rem;
+      font-weight: 750;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      box-shadow: var(--shadow);
+    }
+
+    .view-presets button:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    /* Hover readout card */
+    .readout {
+      position: absolute;
+      right: 10px;
+      top: 10px;
+      z-index: 820;
+      background: var(--surface-soft);
+      backdrop-filter: blur(6px);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 11px;
+      font-size: 0.75rem;
+      line-height: 1.45;
+      min-width: 196px;
+      box-shadow: var(--shadow);
+      pointer-events: none;
+    }
+
+    .readout strong {
+      color: var(--ink);
+    }
+
+    .readout .ptype-chip {
+      display: inline-block;
+      padding: 0 5px;
+      border-radius: 4px;
+      font-weight: 700;
+      font-size: 0.7rem;
+      color: #fff;
+    }
+
+    /* Floating Legend Card (styled like NBM viewer screenshot) */
+    .legend-card {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      z-index: 820;
+      background: var(--surface-soft);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 12px 8px;
+      box-shadow: var(--shadow);
+      max-width: min(560px, calc(100% - 24px));
+    }
+
+    .legend-card.wide-ptype {
+      max-width: min(880px, calc(100% - 24px));
+    }
+
+    .legend-title {
+      font-size: 0.82rem;
+      font-weight: 750;
+      color: var(--ink);
+      line-height: 1.25;
+    }
+
+    .legend-subtitle {
+      font-size: 0.7rem;
+      color: var(--ink-subtle);
+      margin-bottom: 6px;
+    }
+
+    .cbar-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .cbar-strip {
+      display: flex;
+      height: 12px;
+      width: 100%;
+      border: 1px solid rgba(15, 23, 42, 0.25);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .cbar-strip span {
+      flex: 1;
+      height: 100%;
+    }
+
+    .cbar-ticks {
+      display: flex;
+      font-size: 0.64rem;
+      font-weight: 600;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+      margin-top: 1px;
+    }
+
+    .cbar-ticks span {
+      flex: 1;
+      text-align: left;
+    }
+
+    .cbar-ticks.centered span {
+      text-align: center;
+    }
+
+    .cbar-ticks.edge-left span {
+      transform: translateX(-2px);
+    }
+
+    /* 4-Ramp P-Type Legend Grid (matching PolarWx + RRFS style) */
+    .ptype-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(98px, 1fr));
+      gap: 8px 10px;
+    }
+
+    .ptype-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .ptype-item-label {
+      font-size: 0.68rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .ptype-grad {
+      height: 10px;
+      width: 100%;
+      border-radius: 2px;
+      border: 1px solid rgba(15, 23, 42, 0.22);
+    }
+
+    .ptype-ticks {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.59rem;
+      font-weight: 600;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .legend-footnote {
+      margin-top: 5px;
+      font-size: 0.62rem;
+      color: var(--ink-subtle);
+      line-height: 1.3;
+    }
+
+    /* Status / Empty banner */
+    .status-banner {
+      position: absolute;
+      left: 50%;
+      top: 46%;
+      transform: translate(-50%, -50%);
+      z-index: 900;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 14px 18px;
+      max-width: 440px;
+      text-align: center;
+      font-size: 0.85rem;
+      box-shadow: var(--shadow-lg);
+    }
+
+    /* Modal / Popover for Help & Product Info */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 2000;
+      background: rgba(15, 23, 42, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-card {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      max-width: 500px;
+      width: 100%;
+      padding: 16px 18px;
+      box-shadow: var(--shadow-lg);
+      font-size: 0.83rem;
+      line-height: 1.5;
+    }
+
+    .modal-card h2 {
+      margin: 0 0 8px;
+      font-size: 1rem;
+    }
+
+    .modal-card ul {
+      padding-left: 18px;
+      margin: 6px 0 12px;
+    }
+
+    .modal-card li {
+      margin-bottom: 4px;
+    }
+
+    .modal-footer {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 10px;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* ---------------- Bottom Timeline Bar ---------------- */
+    .timeline-bar {
+      position: relative;
+      z-index: 1000;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 8px 14px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .timeline-top {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .playback-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .playback-group button {
+      width: 30px;
+      height: 28px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 0.72rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .playback-group button:hover {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+
+    .playback-group button.play-primary {
+      width: 36px;
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .playback-group button.play-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .time-readout {
+      font-size: 0.86rem;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .time-readout .muted-sep {
+      color: var(--ink-subtle);
+      font-weight: 500;
+    }
+
+    #step-slider {
+      width: 100%;
+      margin: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    /* ---------------- Cartographic Map Labels ---------------- */
+    .state-label {
+      background: none;
+      border: none;
+      pointer-events: none;
+    }
+
+    .state-label span {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--state-label-fill);
+      white-space: nowrap;
+      transform: translate(-50%, -50%);
+      text-shadow:
+        -1px -1px 0 var(--state-label-halo),
+         1px -1px 0 var(--state-label-halo),
+        -1px  1px 0 var(--state-label-halo),
+         1px  1px 0 var(--state-label-halo),
+         0px  0px 2px var(--state-label-halo);
+    }
+
+    .city-label {
+      background: none;
+      border: none;
+      pointer-events: none;
+    }
+
+    .city-label span {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--city-text);
+      white-space: nowrap;
+      transform: translate(-6px, -50%);
+      text-shadow:
+        -1.3px -1.3px 0 var(--label-halo),
+         1.3px -1.3px 0 var(--label-halo),
+        -1.3px  1.3px 0 var(--label-halo),
+         1.3px  1.3px 0 var(--label-halo),
+         0px    0px   3px var(--label-halo);
+    }
+
+    .city-symbol-city {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      border: 1.5px solid var(--city-text);
+      background: var(--label-halo);
+      flex-shrink: 0;
+    }
+
+    .city-symbol-cap {
+      width: 6px;
+      height: 6px;
+      border-radius: 1px;
+      background: var(--city-text);
+      box-shadow: 0 0 0 1px var(--label-halo);
+      flex-shrink: 0;
+    }
+
+    @media (max-width: 720px) {
+      .topbar {
+        padding: 7px 10px 8px;
+      }
+      .run-meta {
+        display: none;
+      }
+      .ptype-grid {
+        grid-template-columns: repeat(2, minmax(110px, 1fr));
+        gap: 6px 10px;
+      }
+      .legend-card {
+        left: 8px;
+        right: 8px;
+        bottom: 8px;
+        padding: 7px 10px;
+        max-width: none;
+      }
+      .legend-card.wide-ptype {
+        max-width: none;
+      }
+      .readout {
+        top: 8px;
+        right: 8px;
+        min-width: 162px;
+        font-size: 0.7rem;
+      }
+      .cbar-ticks {
+        font-size: 0.54rem;
+      }
+      .time-readout {
+        font-size: 0.78rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Top Controls Header -->
+  <header class="topbar">
+    <div class="topbar-row-title">
+      <div class="title-group">
+        <h1>AIFS Winter Weather Viewer</h1>
+        <span id="run-meta" class="run-meta">Loading manifest…</span>
+      </div>
+      <div class="header-actions">
+        <button id="btn-theme" type="button" class="btn-ghost" title="Toggle Dark / Light theme">Dark</button>
+        <button id="btn-help" type="button" class="btn-ghost" title="Help &amp; keyboard shortcuts">Help</button>
+      </div>
+    </div>
+
+    <div class="controls-grid">
+      <div class="field">
+        <label for="cycle-select">Cycle</label>
+        <select id="cycle-select"></select>
+      </div>
+
+      <div class="field">
+        <label for="product-select">Product</label>
+        <select id="product-select">
+          <option value="ptype">6-Hour Precip Rate & Ending Type</option>
+          <option value="snow">Total Accumulated Snowfall</option>
+          <option value="precip">Total Accumulated Precipitation</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="window-select">Window</label>
+        <select id="window-select">
+          <option value="6">6-hour</option>
+          <option value="12">12-hour</option>
+          <option value="24" selected>24-hour</option>
+          <option value="total">Cumulative (run total)</option>
+        </select>
+      </div>
+
+      <button id="btn-info" type="button" class="btn-icon-round" title="About the active product">i</button>
+    </div>
+
+    <div class="chips-row">
+      <details id="layers-menu" class="menu-wrap">
+        <summary>Layers</summary>
+        <div class="popover-panel">
+          <div class="section-tag">Synoptic Overlays</div>
+          <label class="check-row"><input type="checkbox" id="toggle-mslp" checked /> MSLP Isobars (4 hPa)</label>
+          <label class="check-row"><input type="checkbox" id="toggle-hl" checked /> High / Low Pressure Centers</label>
+          <label class="check-row"><input type="checkbox" id="toggle-thickness-dam" checked /> 1000–500 hPa Thickness (6 dam, 540 bold)</label>
+          <label class="check-row"><input type="checkbox" id="toggle-tw2m" checked /> 2m Wet-Bulb 0&deg;C Contour</label>
+          <label class="check-row"><input type="checkbox" id="toggle-twaloft" checked /> Aloft Wet-Bulb 0&deg;C (925–700 hPa max)</label>
+          <div class="section-tag">Map Reference</div>
+          <label class="check-row"><input type="checkbox" id="toggle-counties" checked /> US Counties</label>
+          <label class="check-row"><input type="checkbox" id="toggle-states" checked /> States &amp; Provinces</label>
+          <label class="check-row"><input type="checkbox" id="toggle-lakes" checked /> Lakes &amp; Coastlines</label>
+          <label class="check-row"><input type="checkbox" id="toggle-borders" checked /> International Borders</label>
+          <label class="check-row"><input type="checkbox" id="toggle-state-labels" checked /> State Name Labels</label>
+          <label class="check-row"><input type="checkbox" id="toggle-cities" checked /> City Labels</label>
+          <label class="check-row"><input type="checkbox" id="toggle-station-values" checked /> Station Values (Accum.)</label>
+        </div>
+      </details>
+
+      <details id="display-menu" class="menu-wrap">
+        <summary>Display</summary>
+        <div class="popover-panel">
+          <div class="display-row">
+            <span>Overlay Opacity <b id="opacity-pct">88%</b></span>
+            <input id="opacity-range" type="range" min="0.25" max="1" step="0.05" value="0.88" />
+          </div>
+          <div class="display-row">
+            <span>Rendering</span>
+            <select id="render-mode">
+              <option value="smooth" selected>Smooth (Bilinear)</option>
+              <option value="crisp">Grid Cells (Nearest)</option>
+            </select>
+          </div>
+          <div class="display-row">
+            <span>Time Display</span>
+            <select id="tz-mode">
+              <option value="America/New_York" selected>Eastern (EST / EDT)</option>
+              <option value="UTC">UTC</option>
+            </select>
+          </div>
+        </div>
+      </details>
+
+      <button id="btn-png" type="button" class="btn-ghost" title="Export current view as PNG">PNG</button>
+
+      <span id="ptype-pill-divider" class="pill-divider"></span>
+      <button id="pill-mslp" type="button" class="toggle-pill on" title="Toggle 4 hPa MSLP contours">
+        <span class="dot"></span>MSLP
+      </button>
+      <button id="pill-hl" type="button" class="toggle-pill hl-pill on" title="Toggle High (H) and Low (L) pressure centers">
+        <span class="dot"></span>H / L
+      </button>
+      <button id="pill-thickness" type="button" class="toggle-pill thickness-pill on" title="Toggle 1000–500 hPa thickness contours (6 dam, 540 bold)">
+        <span class="dot"></span>540 / dam
+      </button>
+      <button id="pill-tw2m" type="button" class="toggle-pill tw2m-pill on" title="Toggle 2m wet-bulb 0°C contour line">
+        <span class="dot"></span>Tw 0&deg;
+      </button>
+      <button id="pill-twaloft" type="button" class="toggle-pill twaloft-pill on" title="Toggle aloft max wet-bulb 0°C contour (925–700 hPa)">
+        <span class="dot"></span>Tw&uarr; 0&deg;
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Map Area -->
+  <main class="map-stage">
+    <div id="map" role="application" aria-label="AIFS Winter Weather Viewer interactive map"></div>
+
+    <div class="view-presets" aria-label="Map region presets">
+      <button id="btn-view-us" type="button" title="Zoom to CONUS">US</button>
+      <button id="btn-view-ne" type="button" title="Zoom to Northeast">NE</button>
+    </div>
+
+    <div id="readout" class="readout hidden"></div>
+    <div id="status-banner" class="status-banner hidden"></div>
+
+    <section id="legend-card" class="legend-card wide-ptype" aria-label="Map legend">
+      <div id="legend-title" class="legend-title">6-Hour Precip Rate & Ending Type &amp; Rate</div>
+      <div id="legend-subtitle" class="legend-subtitle">in/hr &bull; loading data…</div>
+      <div id="legend-body"></div>
+      <div id="legend-footnote" class="legend-footnote">
+        ECMWF Open Data (AIFS Single 0.25&deg;, CC-BY-4.0) &bull; Natural Earth, US Census Bureau &bull; aaronperry-dev.github.io
+      </div>
+    </section>
+  </main>
+
+  <!-- Bottom Timeline Bar -->
+  <footer class="timeline-bar">
+    <div class="timeline-top">
+      <div class="playback-group">
+        <button id="btn-prev" type="button" title="Previous 6-hour step (Left Arrow)">&#9664;</button>
+        <button id="btn-play" type="button" class="play-primary" title="Play / Pause (Space)">&#9654;</button>
+        <button id="btn-next" type="button" title="Next 6-hour step (Right Arrow)">&#9654;&#124;</button>
+      </div>
+      <div id="time-readout" class="time-readout">Hour —</div>
+    </div>
+    <input
+      id="step-slider"
+      type="range"
+      min="0"
+      max="39"
+      step="1"
+      value="0"
+      aria-label="Forecast lead time"
+    />
+  </footer>
+
+  <!-- Modal (Help & Product Info) -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h2 id="modal-title">About</h2>
+      <div id="modal-body"></div>
+      <div class="modal-footer">
+        <button id="btn-modal-close" type="button" class="btn-ghost">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="vendor/leaflet.js"></script>
+  <script src="vendor/fflate.js"></script>
+  <script src="js/frame-codec.js"></script>
+  <script>
+    /* global L, fflate, topojson, FrameCodec */
+    (function () {
+      "use strict";
+
+      // =========================================================================
+      // Exact Color Ramps Sampled from Reference Graphics (Imperial Units)
+      // =========================================================================
+
+      // Product 2: Total Accumulated Snowfall (in) — sampled from NBM reference
+      const SNOW_RAMP = [
+        { min: 0.1,  label: "0.1", rgb: [183, 216, 233] }, // #b7d8e9
+        { min: 1.0,  label: "1",   rgb: [84,  175, 219] }, // #54afdb
+        { min: 2.0,  label: "2",   rgb: [0,   133, 192] }, // #0085c0
+        { min: 3.0,  label: "3",   rgb: [0,   83,  159] }, // #00539f
+        { min: 4.0,  label: "4",   rgb: [1,   38,  155] }, // #01269b
+        { min: 6.0,  label: "6",   rgb: [254, 255, 131] }, // #feff83
+        { min: 8.0,  label: "8",   rgb: [255, 194, 0]   }, // #ffc200
+        { min: 12.0, label: "12",  rgb: [255, 127, 0]   }, // #ff7f00
+        { min: 18.0, label: "18",  rgb: [238, 0,   2]   }, // #ee0002
+        { min: 24.0, label: "24",  rgb: [174, 0,   2]   }, // #ae0002
+        { min: 30.0, label: "30",  rgb: [115, 1,   0]   }, // #730100
+        { min: 36.0, label: "36+", rgb: [59,  0,   2]   }, // #3b0002
+      ];
+
+      // Product 3: Total Accumulated Precipitation (in) — sampled from URMA reference
+      const PRECIP_RAMP = [
+        { min: 0.01, label: "0.01", rgb: [199, 233, 192] }, // #c7e9c0
+        { min: 0.1,  label: "0.1",  rgb: [161, 217, 155] }, // #a1d99b
+        { min: 0.25, label: "0.25", rgb: [116, 196, 118] }, // #74c476
+        { min: 0.5,  label: "0.5",  rgb: [47,  160, 81]  }, // #2fa051
+        { min: 1.0,  label: "1",    rgb: [0,   109, 44]  }, // #006d2c
+        { min: 1.5,  label: "1.5",  rgb: [255, 255, 138] }, // #ffff8a
+        { min: 2.0,  label: "2",    rgb: [255, 204, 79]  }, // #ffcc4f
+        { min: 3.0,  label: "3",    rgb: [254, 141, 60]  }, // #fe8d3c
+        { min: 4.0,  label: "4",    rgb: [252, 78,  42]  }, // #fc4e2a
+        { min: 6.0,  label: "6",    rgb: [214, 26,  28]  }, // #d61a1c
+        { min: 8.0,  label: "8",    rgb: [173, 0,   38]  }, // #ad0026
+        { min: 10.0, label: "10",   rgb: [112, 0,   38]  }, // #700026
+        { min: 15.0, label: "15",   rgb: [59,  0,   48]  }, // #3b0030
+        { min: 20.0, label: "20",   rgb: [76,  0,   115] }, // #4c0073
+        { min: 30.0, label: "30",   rgb: [255, 219, 255] }, // #ffdbff (30..50+)
+      ];
+
+      // Product 1: 6-Hour Precip Rate & Ending Type (in/hr)
+      // Anchor ticks directly converted from 0.1, 0.75, 4, 16, 40 mm/hr -> in/hr
+      const RATE_ANCHORS = [0.004, 0.03, 0.16, 0.63, 1.57];
+      const RATE_LABELS = [".004", ".03", ".16", ".63", "1.57"];
+      const PTYPE_META = {
+        0: { name: "None/Trace", badge: "#64748b" },
+        1: { name: "Rain",       badge: "#16a34a" },
+        2: { name: "Snow",       badge: "#1d4ed8" },
+        3: { name: "Sleet",      badge: "#e05252" },
+        4: { name: "Freezing Rain", badge: "#b11ba2" },
+        5: { name: "Mix",        badge: "#f59e0b" },
+      };
+
+      // Continuous RGB gradients (t in [0..1] mapped piecewise-log across RATE_ANCHORS)
+      const PTYPE_STOPS = {
+        // Rain: sampled from PolarWx Rain bar (bright green -> emerald -> yellow -> orange -> red -> magenta)
+        1: [
+          [0.00, [130, 240, 130]],
+          [0.14, [30,  225, 30]],
+          [0.28, [0,   180, 0]],
+          [0.42, [0,   131, 0]],
+          [0.54, [246, 226, 17]],
+          [0.66, [255, 184, 1]],
+          [0.77, [251, 3,   0]],
+          [0.86, [185, 1,   1]],
+          [0.94, [248, 12,  240]],
+          [1.00, [195, 70,  230]],
+        ],
+        // Snow: trimmed pale/pastel stops for stronger contrast on light basemaps
+        2: [
+          [0.00, [56,  142, 245]],
+          [0.32, [29,  78,  216]],
+          [0.65, [15,  46,  168]],
+          [1.00, [4,   16,  92]],
+        ],
+        // Sleet (Ice pellets): sampled from RRFS Sleet bar (peach-rose -> coral -> salmon -> crimson)
+        3: [
+          [0.00, [249, 225, 209]],
+          [0.20, [249, 192, 178]],
+          [0.40, [249, 155, 144]],
+          [0.60, [249, 118, 110]],
+          [0.80, [229, 70,  76]],
+          [1.00, [162, 26,  45]],
+        ],
+        // Freezing Rain: sampled from RRFS Freezing Rain bar (pink -> hot pink -> magenta -> plum)
+        4: [
+          [0.00, [249, 176, 240]],
+          [0.22, [240, 130, 226]],
+          [0.44, [219, 95,  207]],
+          [0.66, [191, 50,  177]],
+          [0.84, [156, 15,  148]],
+          [1.00, [94,  9,   129]],
+        ],
+        // Mix (transition zone where ptype_mix === 1): distinct amber-orange -> burnt rust -> violet-plum
+        5: [
+          [0.00, [255, 168, 0]],
+          [0.32, [249, 115, 22]],
+          [0.66, [191, 72, 18]],
+          [1.00, [113, 36, 15]],
+        ],
+      };
+
+      function rateToNorm(rateInHr) {
+        if (rateInHr <= RATE_ANCHORS[0]) return 0;
+        const last = RATE_ANCHORS.length - 1;
+        if (rateInHr >= RATE_ANCHORS[last]) return 1;
+        for (let i = 0; i < last; i++) {
+          const a = RATE_ANCHORS[i];
+          const b = RATE_ANCHORS[i + 1];
+          if (rateInHr >= a && rateInHr <= b) {
+            const frac = (Math.log(rateInHr) - Math.log(a)) / (Math.log(b) - Math.log(a));
+            return (i + frac) / last;
+          }
+        }
+        return 1;
+      }
+
+      function sampleStops(stops, t) {
+        if (t <= 0) return stops[0][1];
+        if (t >= 1) return stops[stops.length - 1][1];
+        for (let i = 0; i < stops.length - 1; i++) {
+          const [t0, c0] = stops[i];
+          const [t1, c1] = stops[i + 1];
+          if (t >= t0 && t <= t1) {
+            const f = (t - t0) / (t1 - t0);
+            return [
+              Math.round(c0[0] + (c1[0] - c0[0]) * f),
+              Math.round(c0[1] + (c1[1] - c0[1]) * f),
+              Math.round(c0[2] + (c1[2] - c0[2]) * f),
+            ];
+          }
+        }
+        return stops[stops.length - 1][1];
+      }
+
+      // Precompute lookup table for every defined palette, including Mix.
+      const PTYPE_LUTS = {};
+      Object.keys(PTYPE_STOPS).forEach((code) => {
+        const lut = new Uint8ClampedArray(128 * 3);
+        const stops = PTYPE_STOPS[code];
+        for (let i = 0; i < 128; i++) {
+          const rgb = sampleStops(stops, i / 127);
+          lut[i * 3] = rgb[0];
+          lut[i * 3 + 1] = rgb[1];
+          lut[i * 3 + 2] = rgb[2];
+        }
+        PTYPE_LUTS[code] = lut;
+      });
+
+      function cssGradientFromStops(stops) {
+        return `linear-gradient(to right, ${stops.map(([t, c]) => `rgb(${c[0]},${c[1]},${c[2]}) ${(t * 100).toFixed(1)}%`).join(", ")})`;
+      }
+
+      // =========================================================================
+      // Boundaries & Cartographic Reference Labels
+      // =========================================================================
+      const STATE_LABELS = [
+        ["MAINE", 45.25, -69.25, 4], ["NEW HAMPSHIRE", 43.80, -71.56, 6],
+        ["VERMONT", 44.08, -72.65, 6], ["MASSACHUSETTS", 42.34, -71.85, 6],
+        ["CONNECTICUT", 41.60, -72.72, 6], ["RHODE ISLAND", 41.68, -71.55, 7],
+        ["NEW YORK", 43.00, -75.60, 4], ["PENNSYLVANIA", 40.90, -77.75, 4],
+        ["NEW JERSEY", 40.15, -74.55, 6], ["MARYLAND", 39.05, -76.75, 6],
+        ["VIRGINIA", 37.55, -78.65, 4], ["WEST VIRGINIA", 38.65, -80.60, 5],
+        ["NORTH CAROLINA", 35.55, -79.40, 4], ["SOUTH CAROLINA", 33.85, -80.90, 5],
+        ["GEORGIA", 32.75, -83.40, 4], ["FLORIDA", 28.40, -81.70, 4],
+        ["OHIO", 40.35, -82.80, 4], ["MICHIGAN", 44.30, -85.10, 4],
+        ["INDIANA", 39.90, -86.25, 4], ["ILLINOIS", 40.00, -89.20, 4],
+        ["WISCONSIN", 44.65, -89.70, 4], ["MINNESOTA", 46.20, -94.25, 4],
+        ["IOWA", 42.05, -93.50, 4], ["MISSOURI", 38.45, -92.45, 4],
+        ["KENTUCKY", 37.55, -85.25, 5], ["TENNESSEE", 35.85, -86.35, 5],
+        ["ALABAMA", 32.75, -86.80, 4], ["MISSISSIPPI", 32.75, -89.70, 5],
+        ["LOUISIANA", 30.95, -92.00, 4], ["ARKANSAS", 34.85, -92.35, 5],
+        ["TEXAS", 31.35, -99.30, 3], ["OKLAHOMA", 35.55, -97.50, 4],
+        ["KANSAS", 38.50, -98.40, 4], ["NEBRASKA", 41.50, -99.80, 4],
+        ["SOUTH DAKOTA", 44.45, -100.25, 4], ["NORTH DAKOTA", 47.45, -100.45, 4],
+        ["MONTANA", 46.90, -109.65, 3], ["WYOMING", 43.00, -107.55, 4],
+        ["COLORADO", 39.00, -105.55, 4], ["NEW MEXICO", 34.45, -106.10, 4],
+        ["ARIZONA", 34.25, -111.65, 4], ["UTAH", 39.30, -111.65, 4],
+        ["IDAHO", 44.30, -114.60, 4], ["NEVADA", 39.35, -116.65, 4],
+        ["CALIFORNIA", 36.85, -119.55, 3], ["OREGON", 43.95, -120.55, 4],
+        ["WASHINGTON", 47.40, -120.50, 4],
+        ["QUEBEC", 48.20, -72.00, 4], ["ONTARIO", 47.20, -81.50, 4],
+        ["NEW BRUNSWICK", 46.60, -66.15, 5], ["NOVA SCOTIA", 45.05, -63.10, 5],
+      ];
+
+      // [name, lat, lon, tier (1=z>=3, 2=z>=5, 3=z>=6, 4=z>=7), isCapital]
+      const CITIES = [
+        // Tier 1 major hubs
+        ["New York", 40.71, -74.01, 1, false], ["Chicago", 41.88, -87.63, 1, false],
+        ["Boston", 42.36, -71.06, 1, true], ["Seattle", 47.61, -122.33, 1, false],
+        ["Denver", 39.74, -104.99, 1, true], ["Minneapolis", 44.98, -93.27, 1, false],
+        ["Dallas", 32.78, -96.80, 1, false], ["Atlanta", 33.75, -84.39, 1, true],
+        ["Los Angeles", 34.05, -118.24, 1, false], ["Miami", 25.76, -80.19, 1, false],
+        ["Toronto", 43.65, -79.38, 1, true], ["Montreal", 45.50, -73.57, 1, false],
+        // Tier 2 regional & capitals
+        ["Washington", 38.91, -77.04, 2, true], ["Philadelphia", 39.95, -75.17, 2, false],
+        ["Detroit", 42.33, -83.05, 2, false], ["Buffalo", 42.89, -78.88, 2, false],
+        ["Pittsburgh", 40.44, -80.00, 2, false], ["Cleveland", 41.50, -81.69, 2, false],
+        ["Columbus", 39.96, -83.00, 2, true], ["Indianapolis", 39.77, -86.16, 2, true],
+        ["Kansas City", 39.10, -94.58, 2, false], ["St. Louis", 38.63, -90.20, 2, false],
+        ["Omaha", 41.26, -95.93, 2, false], ["Salt Lake City", 40.76, -111.89, 2, true],
+        ["Boise", 43.62, -116.20, 2, true], ["Fargo", 46.88, -96.79, 2, false],
+        ["Bismarck", 46.81, -100.78, 2, true], ["Raleigh", 35.78, -78.64, 2, true],
+        ["Nashville", 36.16, -86.78, 2, true], ["Houston", 29.76, -95.37, 2, false],
+        ["Austin", 30.27, -97.74, 2, true], ["Quebec City", 46.81, -71.21, 2, true],
+        ["Halifax", 44.65, -63.57, 2, true], ["Portland", 43.66, -70.26, 2, false],
+        ["Burlington", 44.48, -73.21, 2, false], ["Albany", 42.65, -73.76, 2, true],
+        // Tier 3 sub-regional & New England capitals
+        ["Concord", 43.21, -71.54, 3, true], ["Montpelier", 44.26, -72.58, 3, true],
+        ["Augusta", 44.31, -69.78, 3, true], ["Hartford", 41.76, -72.68, 3, true],
+        ["Providence", 41.82, -71.41, 3, true], ["Harrisburg", 40.27, -76.89, 3, true],
+        ["Bangor", 44.80, -68.78, 3, false], ["Syracuse", 43.05, -76.15, 3, false],
+        ["Duluth", 46.79, -92.10, 3, false], ["Green Bay", 44.51, -88.01, 3, false],
+        ["Lansing", 42.73, -84.56, 3, true], ["Madison", 43.07, -89.40, 3, true],
+        ["Des Moines", 41.59, -93.62, 3, true], ["Cheyenne", 41.14, -104.82, 3, true],
+        // Tier 4 detailed Northeast cities (matches NBM close-up)
+        ["Lewiston", 44.10, -70.21, 4, false], ["Rutland", 43.61, -72.97, 4, false],
+        ["Dover", 43.20, -70.87, 4, false], ["Nashua", 42.77, -71.47, 4, false],
+        ["Saratoga Springs", 43.08, -73.78, 4, false], ["Bennington", 42.88, -73.20, 4, false],
+        ["New Bedford", 41.64, -70.93, 4, false], ["Bridgeport", 41.18, -73.19, 4, false],
+        ["Gloucester", 42.62, -70.66, 4, false], ["Worcester", 42.26, -71.80, 4, false],
+        ["Caribou", 46.86, -68.01, 4, false], ["Binghamton", 42.10, -75.91, 4, false],
+      ];
+
+      // =========================================================================
+      // Application State
+      // =========================================================================
+      const state = {
+        manifest: null,
+        cycle: null,
+        stepIdx: 0,
+        product: "ptype", // 'ptype' | 'snow' | 'precip'
+        windowH: 24,      // 6 | 12 | 24 (applies to snow & precip)
+        opacity: 0.88,
+        renderMode: "smooth",
+        tz: "America/New_York",
+        dark: false,
+        playing: false,
+        playTimer: null,
+        cache: new Map(), // `${cycleId}:${stepH}` -> frame
+        inFlight: new Map(),
+        requestId: 0,
+        loading: false,
+        cumulative: new Map(),
+        contourCache: new Map(),
+        currentFrame: null,        // latest single 6h frame
+        activeGrid: null,          // Float32Array for snow/precip window total or 6h rate
+        activeWindowSteps: [],     // list of stepH summed
+        activeMax: 0,
+        mslpSmooth: null,          // smoothed Float32Array of msl_hpa
+        mslpContours: [],          // [{ level, paths: [[lon,lat],...] }]
+        thicknessContours: [],     // [{ level, paths: [[lon,lat],...] }]
+        tw2mContours: [],          // [{ level: 0, paths: [[lon,lat],...] }]
+        twAloftContours: [],       // [{ level: 0, paths: [[lon,lat],...] }]
+        hlCenters: [],             // [{ type:'H'|'L', val, lon, lat }]
+        // Per-product synoptic toggles (ON by default for ptype, OFF for accum totals)
+        mslpByProduct:      { ptype: true, snow: false, precip: false },
+        hlByProduct:        { ptype: true, snow: false, precip: false },
+        thicknessByProduct: { ptype: true, snow: false, precip: false },
+        tw2mByProduct:      { ptype: true, snow: false, precip: false },
+        twAloftByProduct:   { ptype: true, snow: false, precip: false },
+        geoData: {},               // stored raw GeoJSON for PNG export
+        boundaryLayers: {},
+        stateMarkers: [],
+        cityMarkers: [],
+        fittedOnce: false,
+      };
+
+      // DOM elements
+      const elCycle = document.getElementById("cycle-select");
+      const elProduct = document.getElementById("product-select");
+      const elWindow = document.getElementById("window-select");
+      const elOpacity = document.getElementById("opacity-range");
+      const elOpacityPct = document.getElementById("opacity-pct");
+      const elRenderMode = document.getElementById("render-mode");
+      const elTzMode = document.getElementById("tz-mode");
+      const elToggleMslp = document.getElementById("toggle-mslp");
+      const elToggleHL = document.getElementById("toggle-hl");
+      const elToggleThickness = document.getElementById("toggle-thickness-dam");
+      const elToggleTw2m = document.getElementById("toggle-tw2m");
+      const elToggleTwAloft = document.getElementById("toggle-twaloft");
+      const elPillMslp = document.getElementById("pill-mslp");
+      const elPillHL = document.getElementById("pill-hl");
+      const elPillThickness = document.getElementById("pill-thickness");
+      const elPillTw2m = document.getElementById("pill-tw2m");
+      const elPillTwAloft = document.getElementById("pill-twaloft");
+      const elPillDivider = document.getElementById("ptype-pill-divider");
+      const elSlider = document.getElementById("step-slider");
+      const elTimeReadout = document.getElementById("time-readout");
+      const elRunMeta = document.getElementById("run-meta");
+      const elReadout = document.getElementById("readout");
+      const elBanner = document.getElementById("status-banner");
+      const elLegendCard = document.getElementById("legend-card");
+      const elLegendTitle = document.getElementById("legend-title");
+      const elLegendSub = document.getElementById("legend-subtitle");
+      const elLegendBody = document.getElementById("legend-body");
+      const elLegendFoot = document.getElementById("legend-footnote");
+      const elPlayBtn = document.getElementById("btn-play");
+      const elThemeBtn = document.getElementById("btn-theme");
+      const elModal = document.getElementById("modal-backdrop");
+      const elModalTitle = document.getElementById("modal-title");
+      const elModalBody = document.getElementById("modal-body");
+
+      // =========================================================================
+      // Leaflet Map & Cartographic Pane Stack
+      // =========================================================================
+      const map = L.map("map", {
+        center: [40.5, -92.0],
+        zoom: 4,
+        minZoom: 3,
+        maxZoom: 11,
+        worldCopyJump: false,
+        maxBounds: [[10,-145],[65,-45]],
+        maxBoundsViscosity: 0.8,
+        preferCanvas: true,
+        zoomControl: true,
+      });
+
+      const PANES = [
+        ["baseLandPane", 200],
+        ["dataOverlayPane", 250],
+        ["lakesPane", 310],
+        ["countiesPane", 320],
+        ["coastPane", 330],
+        ["statesPane", 340],
+        ["bordersPane", 350],
+        ["thicknessPane", 355],
+        ["mslpPane", 360],
+        ["hlPane", 370],
+        ["stateLabelsPane", 375],
+        ["stationsPane", 378],
+        ["citiesPane", 380],
+      ];
+      PANES.forEach(([name, z]) => {
+        const p = map.createPane(name);
+        p.style.zIndex = String(z);
+        if (name !== "baseLandPane") p.style.pointerEvents = "none";
+      });
+
+      // =========================================================================
+      // Marching Squares MSLP Smoothing, Isobars & H/L Center Finder
+      // =========================================================================
+      function smoothGrid(src, nx, ny, passes) {
+        let cur = new Float32Array(src);
+        let tmp = new Float32Array(nx * ny);
+        for (let p = 0; p < passes; p++) {
+          for (let y = 0; y < ny; y++) {
+            const y0 = Math.max(0, y - 1);
+            const y1 = Math.min(ny - 1, y + 1);
+            for (let x = 0; x < nx; x++) {
+              const x0 = Math.max(0, x - 1);
+              const x1 = Math.min(nx - 1, x + 1);
+              let sum = 0;
+              let wsum = 0;
+              for (let yy = y0; yy <= y1; yy++) {
+                const wy = yy === y ? 2 : 1;
+                for (let xx = x0; xx <= x1; xx++) {
+                  const v = cur[yy * nx + xx];
+                  if (Number.isFinite(v)) {
+                    const w = wy * (xx === x ? 2 : 1);
+                    sum += v * w;
+                    wsum += w;
+                  }
+                }
+              }
+              tmp[y * nx + x] = wsum > 0 ? sum / wsum : NaN;
+            }
+          }
+          const sw = cur;
+          cur = tmp;
+          tmp = sw;
+        }
+        return cur;
+      }
+
+      // Marching squares edge lookup: corners (tl=8, tr=4, br=2, bl=1)
+      // Edges: 0=top(tl-tr), 1=right(tr-br), 2=bottom(bl-br), 3=left(tl-bl)
+      const MS_EDGES = {
+        0: [],
+        1: [[3, 2]],
+        2: [[2, 1]],
+        3: [[3, 1]],
+        4: [[0, 1]],
+        5: [[3, 0], [2, 1]],
+        6: [[0, 2]],
+        7: [[3, 0]],
+        8: [[0, 3]],
+        9: [[0, 2]],
+        10: [[0, 1], [3, 2]],
+        11: [[0, 1]],
+        12: [[1, 3]],
+        13: [[1, 2]],
+        14: [[2, 3]],
+        15: [],
+      };
+
+      function buildContours(field, g, intervalHpa, explicitLevels = null) {
+        const nx = g.nx;
+        const ny = g.ny;
+        let minV = Infinity;
+        let maxV = -Infinity;
+        for (let i = 0; i < field.length; i++) {
+          const v = field[i];
+          if (Number.isFinite(v)) {
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+          }
+        }
+        if (!Number.isFinite(minV)) return [];
+
+        const levelsToBuild = Array.isArray(explicitLevels)
+          ? explicitLevels.filter((v) => v >= minV && v <= maxV)
+          : (() => {
+              const arr = [];
+              const startLvl = Math.ceil(minV / intervalHpa) * intervalHpa;
+              const endLvl = Math.floor(maxV / intervalHpa) * intervalHpa;
+              for (let l = startLvl; l <= endLvl; l += intervalHpa) arr.push(l);
+              return arr;
+            })();
+        const results = [];
+
+        const interp = (a, b, lvl) => {
+          const d = b - a;
+          if (Math.abs(d) < 1e-6) return 0.5;
+          return Math.max(0, Math.min(1, (lvl - a) / d));
+        };
+
+        const edgePoint = (edge, x, y, tl, tr, br, bl, lvl) => {
+          if (edge === 0) return [g.lon_min + (x + interp(tl, tr, lvl)) * g.dx, g.lat_max - y * g.dy];
+          if (edge === 1) return [g.lon_min + (x + 1) * g.dx, g.lat_max - (y + interp(tr, br, lvl)) * g.dy];
+          if (edge === 2) return [g.lon_min + (x + interp(bl, br, lvl)) * g.dx, g.lat_max - (y + 1) * g.dy];
+          return [g.lon_min + x * g.dx, g.lat_max - (y + interp(tl, bl, lvl)) * g.dy];
+        };
+
+        const keyOf = (pt) => `${Math.round(pt[0] * 1000)},${Math.round(pt[1] * 1000)}`;
+
+        for (const lvl of levelsToBuild) {
+          const segs = [];
+          for (let y = 0; y < ny - 1; y++) {
+            const row = y * nx;
+            for (let x = 0; x < nx - 1; x++) {
+              const tl = field[row + x];
+              const tr = field[row + x + 1];
+              const bl = field[row + nx + x];
+              const br = field[row + nx + x + 1];
+              if (!Number.isFinite(tl) || !Number.isFinite(tr) || !Number.isFinite(bl) || !Number.isFinite(br)) {
+                continue;
+              }
+              let mask = 0;
+              if (tl >= lvl) mask |= 8;
+              if (tr >= lvl) mask |= 4;
+              if (br >= lvl) mask |= 2;
+              if (bl >= lvl) mask |= 1;
+              const pairs = MS_EDGES[mask];
+              if (!pairs || pairs.length === 0) continue;
+              for (let k = 0; k < pairs.length; k++) {
+                const p0 = edgePoint(pairs[k][0], x, y, tl, tr, br, bl, lvl);
+                const p1 = edgePoint(pairs[k][1], x, y, tl, tr, br, bl, lvl);
+                segs.push([p0, p1]);
+              }
+            }
+          }
+          if (segs.length === 0) continue;
+
+          // Chain connected segments into continuous polylines for crisp inline labeling
+          const adj = new Map();
+          segs.forEach((seg, idx) => {
+            const k0 = keyOf(seg[0]);
+            const k1 = keyOf(seg[1]);
+            if (!adj.has(k0)) adj.set(k0, []);
+            if (!adj.has(k1)) adj.set(k1, []);
+            adj.get(k0).push(idx);
+            adj.get(k1).push(idx);
+          });
+
+          const used = new Uint8Array(segs.length);
+          const paths = [];
+          for (let i = 0; i < segs.length; i++) {
+            if (used[i]) continue;
+            used[i] = 1;
+            const path = [segs[i][0], segs[i][1]];
+
+            // Extend forward
+            let headKey = keyOf(path[path.length - 1]);
+            while (true) {
+              const list = adj.get(headKey);
+              let nextIdx = -1;
+              if (list) {
+                for (let j = 0; j < list.length; j++) {
+                  if (!used[list[j]]) { nextIdx = list[j]; break; }
+                }
+              }
+              if (nextIdx === -1) break;
+              used[nextIdx] = 1;
+              const s = segs[nextIdx];
+              if (keyOf(s[0]) === headKey) {
+                path.push(s[1]);
+                headKey = keyOf(s[1]);
+              } else {
+                path.push(s[0]);
+                headKey = keyOf(s[0]);
+              }
+            }
+
+            // Extend backward
+            let tailKey = keyOf(path[0]);
+            const back = [];
+            while (true) {
+              const list = adj.get(tailKey);
+              let nextIdx = -1;
+              if (list) {
+                for (let j = 0; j < list.length; j++) {
+                  if (!used[list[j]]) { nextIdx = list[j]; break; }
+                }
+              }
+              if (nextIdx === -1) break;
+              used[nextIdx] = 1;
+              const s = segs[nextIdx];
+              if (keyOf(s[0]) === tailKey) {
+                back.push(s[1]);
+                tailKey = keyOf(s[1]);
+              } else {
+                back.push(s[0]);
+                tailKey = keyOf(s[0]);
+              }
+            }
+
+            const full = back.reverse().concat(path);
+            if (full.length >= 4) paths.push(full);
+          }
+
+          if (paths.length > 0) results.push({ level: lvl, paths });
+        }
+        return results;
+      }
+
+      function findHighLowCenters(field, g) {
+        const nx = g.nx;
+        const ny = g.ny;
+        const rLocal = 5;    // +/- 1.25 deg strict local extremum
+        const rRing = 10;    // +/- 2.50 deg prominence check
+        const minProm = 1.2; // hPa prominence threshold
+        const margin = 4;    // avoid edge artifacts
+        const minSep = 14;   // ~3.5 deg non-max suppression
+
+        const highs = [];
+        const lows = [];
+
+        for (let y = margin; y < ny - margin; y++) {
+          for (let x = margin; x < nx - margin; x++) {
+            const v = field[y * nx + x];
+            if (!Number.isFinite(v)) continue;
+
+            let isMax = true;
+            let isMin = true;
+            for (let dy = -rLocal; dy <= rLocal && (isMax || isMin); dy++) {
+              for (let dx = -rLocal; dx <= rLocal; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                const nb = field[(y + dy) * nx + (x + dx)];
+                if (!Number.isFinite(nb)) { isMax = false; isMin = false; break; }
+                if (nb >= v) isMax = false;
+                if (nb <= v) isMin = false;
+              }
+            }
+            if (!isMax && !isMin) continue;
+
+            // Compute perimeter ring mean for synoptic prominence
+            let rSum = 0;
+            let rCnt = 0;
+            const y0 = Math.max(0, y - rRing);
+            const y1 = Math.min(ny - 1, y + rRing);
+            const x0 = Math.max(0, x - rRing);
+            const x1 = Math.min(nx - 1, x + rRing);
+            for (let xx = x0; xx <= x1; xx += 2) {
+              const va = field[y0 * nx + xx];
+              const vb = field[y1 * nx + xx];
+              if (Number.isFinite(va)) { rSum += va; rCnt++; }
+              if (Number.isFinite(vb)) { rSum += vb; rCnt++; }
+            }
+            for (let yy = y0; yy <= y1; yy += 2) {
+              const va = field[yy * nx + x0];
+              const vb = field[yy * nx + x1];
+              if (Number.isFinite(va)) { rSum += va; rCnt++; }
+              if (Number.isFinite(vb)) { rSum += vb; rCnt++; }
+            }
+            if (rCnt === 0) continue;
+            const rMean = rSum / rCnt;
+
+            if (isMax && v - rMean >= minProm) {
+              highs.push({ type: "H", val: v, prom: v - rMean, x, y, lon: g.lon_min + x * g.dx, lat: g.lat_max - y * g.dy });
+            } else if (isMin && rMean - v >= minProm) {
+              lows.push({ type: "L", val: v, prom: rMean - v, x, y, lon: g.lon_min + x * g.dx, lat: g.lat_max - y * g.dy });
+            }
+          }
+        }
+
+        const suppress = (cands) => {
+          cands.sort((a, b) => b.prom - a.prom);
+          const kept = [];
+          for (const c of cands) {
+            if (kept.every((k) => Math.hypot(k.x - c.x, k.y - c.y) >= minSep)) {
+              kept.push(c);
+            }
+            if (kept.length >= 6) break;
+          }
+          return kept;
+        };
+
+        return suppress(highs).concat(suppress(lows));
+      }
+
+      function cachedContour(name,build) {
+        const frame=state.currentFrame;
+        const key=state.cycle.files[String(frame.header.step_h)]+":"+name;
+        if(state.contourCache.has(key)) {
+          const result=state.contourCache.get(key); lruSet(state.contourCache,key,result,30); return result;
+        }
+        const result=build();
+        lruSet(state.contourCache,key,result,30); return result;
+      }
+      function recomputeMslp() {
+        state.mslpContours=[]; state.hlCenters=[];
+        const f=state.currentFrame,g=state.cycle&&state.cycle.grid;
+        if(!f||!g||!f.arrays.msl_hpa) return;
+        const p=state.product;
+        if(!state.mslpByProduct[p]&&!state.hlByProduct[p]) return;
+        const smoothed=cachedContour("msl-smoothed",()=>smoothGrid(f.arrays.msl_hpa,g.nx,g.ny,2));
+        state.mslpSmooth=smoothed;
+        if(state.mslpByProduct[p]) state.mslpContours=cachedContour("msl",()=>buildContours(smoothed,g,4));
+        if(state.hlByProduct[p]) state.hlCenters=cachedContour("hl",()=>findHighLowCenters(smoothed,g));
+      }
+      function recomputeThickness() {
+        state.thicknessContours=[];state.tw2mContours=[];state.twAloftContours=[];
+        const f=state.currentFrame,g=state.cycle&&state.cycle.grid;
+        if(!f||!g)return;
+        const p=state.product;
+        if(state.thicknessByProduct[p]&&f.arrays.thickness_dam)
+          state.thicknessContours=cachedContour("thickness",()=>buildContours(smoothGrid(f.arrays.thickness_dam,g.nx,g.ny,1),g,6));
+        if(state.tw2mByProduct[p]&&f.arrays.tw2m_c)
+          state.tw2mContours=cachedContour("tw2m",()=>buildContours(smoothGrid(f.arrays.tw2m_c,g.nx,g.ny,1),g,1,[0]));
+        if(state.twAloftByProduct[p]&&f.arrays.tw_aloft_max_c)
+          state.twAloftContours=cachedContour("twaloft",()=>buildContours(smoothGrid(f.arrays.tw_aloft_max_c,g.nx,g.ny,1),g,1,[0]));
+      }
+
+      // =========================================================================
+      // Custom Raster Data Canvas Overlay Layer (Web Mercator exact mapping)
+      // =========================================================================
+      const GridCanvasLayer = L.Layer.extend({
+        onAdd(m) {
+          this._map = m;
+          this._canvas = L.DomUtil.create("canvas", "aifs-grid-canvas");
+          this._canvas.style.position = "absolute";
+          this._canvas.style.pointerEvents = "none";
+          m.getPane("dataOverlayPane").appendChild(this._canvas);
+          m.on("moveend zoomend resize", this._draw, this);
+          this._draw();
+        },
+        onRemove(m) {
+          m.off("moveend zoomend resize", this._draw, this);
+          if (this._canvas && this._canvas.parentNode) {
+            this._canvas.parentNode.removeChild(this._canvas);
+          }
+        },
+        redraw() {
+          this._draw();
+        },
+        _draw() {
+          if (!this._map || !this._canvas) return;
+          const size = this._map.getSize();
+          const topLeft = this._map.containerPointToLayerPoint([0, 0]);
+          L.DomUtil.setPosition(this._canvas, topLeft);
+
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(1, Math.round(size.x * dpr));
+          const h = Math.max(1, Math.round(size.y * dpr));
+          if (this._canvas.width !== w || this._canvas.height !== h) {
+            this._canvas.width = w;
+            this._canvas.height = h;
+          }
+          this._canvas.style.width = `${size.x}px`;
+          this._canvas.style.height = `${size.y}px`;
+          this._canvas.style.opacity = String(state.opacity);
+
+          const ctx = this._canvas.getContext("2d");
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, size.x, size.y);
+
+          const cycle = state.cycle;
+          const frame = state.currentFrame;
+          const active = state.activeGrid;
+          if (!cycle || !frame || !active) return;
+
+          const g = cycle.grid;
+          const nx = g.nx;
+          const ny = g.ny;
+          const invDx = 1.0 / g.dx;
+          const invDy = 1.0 / g.dy;
+          const isPtype = state.product === "ptype";
+          const ptypeArr = frame.arrays.ptype;
+          const ramp = state.product === "snow" ? SNOW_RAMP : PRECIP_RAMP;
+          const smooth = state.renderMode === "smooth";
+
+          if (isPtype || !smooth) {
+            const key=state.product;
+            if(this._nativeGrid!==active||this._nativeFrame!==frame||this._nativeProduct!==key){
+              const native=this._nativeCanvas||(this._nativeCanvas=document.createElement("canvas"));
+              native.width=nx;native.height=ny;
+              const nc=native.getContext("2d"),img=nc.createImageData(nx,ny);
+              for(let i=0;i<active.length;i++){
+                const val=active[i]; if(!Number.isFinite(val))continue;
+                let rgb;
+                if(isPtype){
+                  if(val<0.0039)continue;
+                  const raw=ptypeArr?ptypeArr[i]:0;
+                  const code=frame.arrays.ptype_mix&&frame.arrays.ptype_mix[i]===1&&raw!==0?5:raw;
+                  const lut=PTYPE_LUTS[code]; if(!lut)continue;
+                  const bin=Math.min(9,Math.floor(rateToNorm(val)*10));
+                  const j=Math.round((bin+.5)/10*127)*3;
+                  rgb=[lut[j],lut[j+1],lut[j+2]];
+                } else {
+                  if(val<ramp[0].min)continue;
+                  for(let k=ramp.length-1;k>=0;k--)if(val>=ramp[k].min){rgb=ramp[k].rgb;break;}
+                }
+                if(rgb){img.data.set(rgb,i*4);img.data[i*4+3]=242;}
+              }
+              nc.putImageData(img,0,0);this._nativeGrid=active;this._nativeFrame=frame;this._nativeProduct=key;
+            }
+            const worldSize=256*Math.pow(2,this._map.getZoom());
+            const origin=this._map.getPixelOrigin(), ox=origin.x+topLeft.x, oy=origin.y+topLeft.y;
+            const x=lon=>(lon+180)/360*worldSize-ox;
+            const y=lat=>(.5-Math.log(Math.tan(Math.PI/4+lat*Math.PI/360))/(2*Math.PI))*worldSize-oy;
+            const x0=x(g.lon_min-g.dx/2),x1=x(g.lon_max+g.dx/2);
+            ctx.save();ctx.beginPath();ctx.rect(x(g.lon_min),y(g.lat_max),x(g.lon_max)-x(g.lon_min),y(g.lat_min)-y(g.lat_max));ctx.clip();
+            ctx.imageSmoothingEnabled=false;
+            for(let r=0;r<ny;r++){
+              const lat=g.lat_max-r*g.dy,top=y(lat+g.dy/2),bottom=y(lat-g.dy/2);
+              if(bottom<0||top>size.y)continue;
+              ctx.drawImage(this._nativeCanvas,0,r,nx,1,x0,top,x1-x0,bottom-top);
+            }
+            ctx.restore();return;
+          }
+          const z = this._map.getZoom();
+          const stepPx = z >= 6 ? 1 : 2;
+          const rw = Math.max(1, Math.ceil(size.x / stepPx));
+          const rh = Math.max(1, Math.ceil(size.y / stepPx));
+
+          const off = document.createElement("canvas");
+          off.width = rw;
+          off.height = rh;
+          const octx = off.getContext("2d");
+          const img = octx.createImageData(rw, rh);
+          const data = img.data;
+
+          const worldSize = 256 * Math.pow(2, z);
+          const pixelOrigin = this._map.getPixelOrigin();
+          const pxOriginX = pixelOrigin.x + topLeft.x;
+          const pxOriginY = pixelOrigin.y + topLeft.y;
+
+
+          const xs=new Array(rw);
+          for(let px=0;px<rw;px++){
+            const lon=((pxOriginX+px*stepPx)/worldSize)*360-180;
+            if(lon<g.lon_min||lon>g.lon_max)continue;
+            const fx=(lon-g.lon_min)*invDx,x0=Math.floor(fx);
+            if(x0<0||x0>=nx)continue;
+            xs[px]=[x0,Math.min(nx-1,x0+1),fx-x0,Math.min(nx-1,Math.max(0,Math.round(fx)))];
+          }
+          for (let py = 0; py < rh; py++) {
+            const wy = pxOriginY + py * stepPx;
+            const yNorm = 0.5 - wy / worldSize;
+            const lat = (Math.atan(Math.sinh(2.0 * Math.PI * yNorm)) * 180.0) / Math.PI;
+            if (lat > g.lat_max || lat < g.lat_min) continue;
+
+            const fy = (g.lat_max - lat) * invDy;
+            const y0 = Math.floor(fy);
+            if (y0 < 0 || y0 >= ny) continue;
+            const y1 = Math.min(ny - 1, y0 + 1);
+            const ty = fy - y0;
+            const ry = Math.min(ny - 1, Math.max(0, Math.round(fy)));
+
+            for (let px = 0; px < rw; px++) {
+              if(!xs[px])continue;
+              const [x0,x1,tx,rx]=xs[px];
+
+              const offIdx = (py * rw + px) * 4;
+
+              {
+                let val;
+                if (smooth) {
+                  const i00 = y0 * nx + x0;
+                  const i01 = y0 * nx + x1;
+                  const i10 = y1 * nx + x0;
+                  const i11 = y1 * nx + x1;
+                  const v0 = active[i00] * (1 - tx) + active[i01] * tx;
+                  const v1 = active[i10] * (1 - tx) + active[i11] * tx;
+                  val = v0 * (1 - ty) + v1 * ty;
+                } else {
+                  val = active[ry * nx + rx];
+                }
+                if (!Number.isFinite(val) || val < ramp[0].min) continue;
+                let rgb = ramp[0].rgb;
+                for (let k = ramp.length - 1; k >= 0; k--) {
+                  if (val >= ramp[k].min) {
+                    rgb = ramp[k].rgb;
+                    break;
+                  }
+                }
+                data[offIdx] = rgb[0];
+                data[offIdx + 1] = rgb[1];
+                data[offIdx + 2] = rgb[2];
+                data[offIdx + 3] = 242;
+              }
+            }
+          }
+          octx.putImageData(img, 0, 0);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(off, 0, 0, size.x, size.y);
+        },
+      });
+
+      // =========================================================================
+      // Custom Vector Canvas Layer for MSLP Isobars + Inline Pressure Labels
+      // =========================================================================
+      const MslpCanvasLayer = L.Layer.extend({
+        onAdd(m) {
+          this._map = m;
+          this._canvas = L.DomUtil.create("canvas", "aifs-mslp-canvas");
+          this._canvas.style.position = "absolute";
+          this._canvas.style.pointerEvents = "none";
+          m.getPane("mslpPane").appendChild(this._canvas);
+          m.on("moveend zoomend resize", this._draw, this);
+          this._draw();
+        },
+        onRemove(m) {
+          m.off("moveend zoomend resize", this._draw, this);
+          if (this._canvas && this._canvas.parentNode) {
+            this._canvas.parentNode.removeChild(this._canvas);
+          }
+        },
+        redraw() {
+          this._draw();
+        },
+        _draw() {
+          if (!this._map || !this._canvas) return;
+          const size = this._map.getSize();
+          const topLeft = this._map.containerPointToLayerPoint([0, 0]);
+          L.DomUtil.setPosition(this._canvas, topLeft);
+
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(1, Math.round(size.x * dpr));
+          const h = Math.max(1, Math.round(size.y * dpr));
+          if (this._canvas.width !== w || this._canvas.height !== h) {
+            this._canvas.width = w;
+            this._canvas.height = h;
+          }
+          this._canvas.style.width = `${size.x}px`;
+          this._canvas.style.height = `${size.y}px`;
+
+          const ctx = this._canvas.getContext("2d");
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, size.x, size.y);
+
+          if (!state.mslpByProduct[state.product] || state.mslpContours.length === 0) return;
+
+          drawMslpToContext(
+            ctx,
+            state.mslpContours,
+            (lon, lat) => {
+              const p = this._map.latLngToContainerPoint([lat, lon]);
+              return [p.x, p.y];
+            },
+            size.x,
+            size.y,
+            state.dark
+          );
+        },
+      });
+
+      function drawMslpToContext(ctx, contours, projectFn, w, h, dark) {
+        const lineColor = dark ? "rgba(226, 232, 240, 0.85)" : "rgba(17, 24, 39, 0.86)";
+        const textColor = dark ? "#f8fafc" : "#0f172a";
+        const haloColor = dark ? "rgba(15, 23, 42, 0.92)" : "rgba(255, 255, 255, 0.94)";
+
+        ctx.save();
+        ctx.strokeStyle = lineColor;
+        ctx.lineWidth = 1.45;
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+
+        const labelCandidates = [];
+
+        for (const group of contours) {
+          ctx.beginPath();
+          for (const path of group.paths) {
+            let accLen = 0;
+            let bestSeg = null;
+            let prev = null;
+            const pts = [];
+            for (let i = 0; i < path.length; i++) {
+              const [px, py] = projectFn(path[i][0], path[i][1]);
+              pts.push([px, py]);
+              if (prev) {
+                const segLen = Math.hypot(px - prev[0], py - prev[1]);
+                accLen += segLen;
+              }
+              prev = [px, py];
+            }
+            if (pts.length < 2) continue;
+            ctx.moveTo(pts[0][0], pts[0][1]);
+            for (let i = 1; i < pts.length; i++) {
+              ctx.lineTo(pts[i][0], pts[i][1]);
+            }
+
+            // Pick a clean inline label anchor near ~45% along visible path
+            if (accLen >= 135) {
+              let walk = 0;
+              const target = accLen * 0.45;
+              for (let i = 1; i < pts.length; i++) {
+                const dx = pts[i][0] - pts[i - 1][0];
+                const dy = pts[i][1] - pts[i - 1][1];
+                const seg = Math.hypot(dx, dy);
+                if (walk + seg >= target) {
+                  const mx = (pts[i][0] + pts[i - 1][0]) * 0.5;
+                  const my = (pts[i][1] + pts[i - 1][1]) * 0.5;
+                  if (mx > 36 && mx < w - 36 && my > 36 && my < h - 90) {
+                    let ang = Math.atan2(dy, dx);
+                    if (ang > Math.PI / 2) ang -= Math.PI;
+                    if (ang < -Math.PI / 2) ang += Math.PI;
+                    bestSeg = { level: group.level, x: mx, y: my, ang, len: accLen };
+                  }
+                  break;
+                }
+                walk += seg;
+              }
+              if (bestSeg) labelCandidates.push(bestSeg);
+            }
+          }
+          ctx.stroke();
+        }
+
+        // Non-overlapping inline contour labels
+        labelCandidates.sort((a, b) => b.len - a.len);
+        const placed = [];
+        ctx.font = "700 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.lineJoin = "round";
+        for (const c of labelCandidates) {
+          if (placed.some((p) => Math.hypot(p.x - c.x, p.y - c.y) < 125)) continue;
+          placed.push(c);
+          const text = String(c.level);
+          ctx.save();
+          ctx.translate(c.x, c.y);
+          ctx.rotate(c.ang);
+          ctx.strokeStyle = haloColor;
+          ctx.lineWidth = 4.2;
+          ctx.strokeText(text, 0, 0);
+          ctx.fillStyle = textColor;
+          ctx.fillText(text, 0, 0);
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // Custom Vector Canvas Layer for 1000-500 hPa Thickness Contours (dam)
+      // =========================================================================
+      const ThicknessCanvasLayer = L.Layer.extend({
+        onAdd(m) {
+          this._map = m;
+          this._canvas = L.DomUtil.create("canvas", "aifs-thickness-canvas");
+          this._canvas.style.position = "absolute";
+          this._canvas.style.pointerEvents = "none";
+          m.getPane("thicknessPane").appendChild(this._canvas);
+          m.on("moveend zoomend resize", this._draw, this);
+          this._draw();
+        },
+        onRemove(m) {
+          m.off("moveend zoomend resize", this._draw, this);
+          if (this._canvas && this._canvas.parentNode) {
+            this._canvas.parentNode.removeChild(this._canvas);
+          }
+        },
+        redraw() {
+          this._draw();
+        },
+        _draw() {
+          if (!this._map || !this._canvas) return;
+          const size = this._map.getSize();
+          const topLeft = this._map.containerPointToLayerPoint([0, 0]);
+          L.DomUtil.setPosition(this._canvas, topLeft);
+
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(1, Math.round(size.x * dpr));
+          const h = Math.max(1, Math.round(size.y * dpr));
+          if (this._canvas.width !== w || this._canvas.height !== h) {
+            this._canvas.width = w;
+            this._canvas.height = h;
+          }
+          this._canvas.style.width = `${size.x}px`;
+          this._canvas.style.height = `${size.y}px`;
+
+          const ctx = this._canvas.getContext("2d");
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, size.x, size.y);
+
+          const projFn = (lon, lat) => {
+            const p = this._map.latLngToContainerPoint([lat, lon]);
+            return [p.x, p.y];
+          };
+          if (state.thicknessByProduct[state.product] && state.thicknessContours.length > 0) {
+            drawThicknessToContext(ctx, state.thicknessContours, projFn, size.x, size.y, state.dark);
+          }
+          if (state.twAloftByProduct[state.product] && state.twAloftContours.length > 0) {
+            drawTwZeroToContext(ctx, state.twAloftContours, projFn, size.x, size.y, state.dark, {
+              color: state.dark ? "#fb923c" : "#ea580c",
+              dash: [6, 4],
+              width: 2.0,
+              label: "0° Tw↑",
+            });
+          }
+          if (state.tw2mByProduct[state.product] && state.tw2mContours.length > 0) {
+            drawTwZeroToContext(ctx, state.tw2mContours, projFn, size.x, size.y, state.dark, {
+              color: state.dark ? "#f472b6" : "#db2777",
+              dash: [],
+              width: 2.2,
+              label: "0° Tw",
+            });
+          }
+        },
+      });
+
+      function drawTwZeroToContext(ctx, contours, projectFn, w, h, dark, opts) {
+        const halo = dark ? "rgba(15, 23, 42, 0.92)" : "rgba(255, 255, 255, 0.92)";
+        ctx.save();
+        ctx.strokeStyle = opts.color;
+        ctx.lineWidth = opts.width;
+        ctx.setLineDash(opts.dash);
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        const labelCandidates = [];
+        for (const group of contours) {
+          for (const path of group.paths) {
+            if (!path || path.length < 2) continue;
+            ctx.beginPath();
+            let accLen = 0;
+            let prev = null;
+            const pts = [];
+            for (let i = 0; i < path.length; i++) {
+              const p = projectFn(path[i][0], path[i][1]);
+              pts.push(p);
+              if (i === 0) ctx.moveTo(p[0], p[1]);
+              else {
+                ctx.lineTo(p[0], p[1]);
+                accLen += Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+              }
+              prev = p;
+            }
+            ctx.stroke();
+            if (accLen > 110) {
+              const mid = pts[Math.floor(pts.length * 0.5)];
+              if (mid[0] > 30 && mid[0] < w - 30 && mid[1] > 24 && mid[1] < h - 24) {
+                labelCandidates.push(mid);
+              }
+            }
+          }
+        }
+        ctx.setLineDash([]);
+        ctx.font = "700 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const placed = [];
+        for (const [lx, ly] of labelCandidates) {
+          if (placed.some(([px, py]) => Math.hypot(lx - px, ly - py) < 120)) continue;
+          placed.push([lx, ly]);
+          ctx.lineWidth = 3.2;
+          ctx.strokeStyle = halo;
+          ctx.strokeText(opts.label, lx, ly);
+          ctx.fillStyle = opts.color;
+          ctx.fillText(opts.label, lx, ly);
+        }
+        ctx.restore();
+      }
+
+      function drawThicknessToContext(ctx, contours, projectFn, w, h, dark) {
+        const refLevel = 540;
+        const halo = dark ? "rgba(15, 23, 42, 0.92)" : "rgba(255, 255, 255, 0.92)";
+
+        const colorFor = (lvl) => {
+          if (lvl === refLevel) return dark ? "#c084fc" : "#5b21b6";
+          if (lvl < refLevel) {
+            const d = Math.min(1, (refLevel - lvl) / 60);
+            return dark
+              ? `rgba(${Math.round(96 * (1 - d) + 59 * d)}, ${Math.round(165 * (1 - d) + 130 * d)}, 250, 0.9)`
+              : `rgba(${Math.round(37 * (1 - d) + 12 * d)}, ${Math.round(99 * (1 - d) + 36 * d)}, ${Math.round(235 * (1 - d) + 140 * d)}, 0.88)`;
+          }
+          const d = Math.min(1, (lvl - refLevel) / 60);
+          return dark
+            ? `rgba(248, ${Math.round(113 * (1 - d) + 68 * d)}, ${Math.round(113 * (1 - d) + 68 * d)}, 0.9)`
+            : `rgba(${Math.round(220 * (1 - d) + 153 * d)}, ${Math.round(38 * (1 - d) + 15 * d)}, ${Math.round(38 * (1 - d) + 25 * d)}, 0.88)`;
+        };
+
+        ctx.save();
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        const labelCandidates = [];
+
+        for (const group of contours) {
+          const lvl = group.level;
+          if (lvl < 468 || lvl > 600) continue;
+          const isRef = lvl === refLevel;
+          const stroke = colorFor(lvl);
+
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = isRef ? 3.0 : (lvl % 12 === 0 ? 1.5 : 1.1);
+          ctx.setLineDash(isRef ? [] : (lvl < refLevel ? [7, 4] : [4, 3]));
+          ctx.beginPath();
+
+          for (const path of group.paths) {
+            let accLen = 0;
+            let ptsPrev = [0, 0];
+            const pts = path.map(([lon, lat], i) => {
+              const pt = projectFn(lon, lat);
+              if (i > 0) accLen += Math.hypot(pt[0] - ptsPrev[0], pt[1] - ptsPrev[1]);
+              ptsPrev = pt;
+              return pt;
+            });
+            if (pts.length < 2) continue;
+
+            ctx.moveTo(pts[0][0], pts[0][1]);
+            for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+
+            if ((isRef || lvl % 12 === 0) && accLen >= 160) {
+              let walk = 0;
+              const target = accLen * 0.52;
+              for (let i = 1; i < pts.length; i++) {
+                const dx = pts[i][0] - pts[i - 1][0];
+                const dy = pts[i][1] - pts[i - 1][1];
+                const seg = Math.hypot(dx, dy);
+                if (walk + seg >= target) {
+                  const mx = (pts[i][0] + pts[i - 1][0]) * 0.5;
+                  const my = (pts[i][1] + pts[i - 1][1]) * 0.5;
+                  if (mx > 36 && mx < w - 36 && my > 36 && my < h - 90) {
+                    let ang = Math.atan2(dy, dx);
+                    if (ang > Math.PI / 2) ang -= Math.PI;
+                    if (ang < -Math.PI / 2) ang += Math.PI;
+                    labelCandidates.push({ lvl, isRef, stroke, x: mx, y: my, ang, len: accLen });
+                  }
+                  break;
+                }
+                walk += seg;
+              }
+            }
+          }
+          ctx.stroke();
+        }
+
+        // Non-overlapping inline contour labels
+        labelCandidates.sort((a, b) => (b.isRef - a.isRef) || (b.len - a.len));
+        const placed = [];
+        ctx.setLineDash([]);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (const c of labelCandidates) {
+          if (placed.some((p) => Math.hypot(p.x - c.x, p.y - c.y) < 130)) continue;
+          placed.push(c);
+          ctx.save();
+          ctx.translate(c.x, c.y);
+          ctx.rotate(c.ang);
+          ctx.font = c.isRef
+            ? "800 11.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+            : "700 10px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+          ctx.strokeStyle = halo;
+          ctx.lineWidth = 4.0;
+          ctx.strokeText(String(c.lvl), 0, 0);
+          ctx.fillStyle = c.stroke;
+          ctx.fillText(String(c.lvl), 0, 0);
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // Custom Vector Canvas Layer for High / Low Pressure Badges
+      // =========================================================================
+      const HlCanvasLayer = L.Layer.extend({
+        onAdd(m) {
+          this._map = m;
+          this._canvas = L.DomUtil.create("canvas", "aifs-hl-canvas");
+          this._canvas.style.position = "absolute";
+          this._canvas.style.pointerEvents = "none";
+          m.getPane("hlPane").appendChild(this._canvas);
+          m.on("moveend zoomend resize", this._draw, this);
+          this._draw();
+        },
+        onRemove(m) {
+          m.off("moveend zoomend resize", this._draw, this);
+          if (this._canvas && this._canvas.parentNode) {
+            this._canvas.parentNode.removeChild(this._canvas);
+          }
+        },
+        redraw() {
+          this._draw();
+        },
+        _draw() {
+          if (!this._map || !this._canvas) return;
+          const size = this._map.getSize();
+          const topLeft = this._map.containerPointToLayerPoint([0, 0]);
+          L.DomUtil.setPosition(this._canvas, topLeft);
+
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(1, Math.round(size.x * dpr));
+          const h = Math.max(1, Math.round(size.y * dpr));
+          if (this._canvas.width !== w || this._canvas.height !== h) {
+            this._canvas.width = w;
+            this._canvas.height = h;
+          }
+          this._canvas.style.width = `${size.x}px`;
+          this._canvas.style.height = `${size.y}px`;
+
+          const ctx = this._canvas.getContext("2d");
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, size.x, size.y);
+
+          if (!state.hlByProduct[state.product] || state.hlCenters.length === 0) return;
+
+          drawHlToContext(
+            ctx,
+            state.hlCenters,
+            (lon, lat) => {
+              const p = this._map.latLngToContainerPoint([lat, lon]);
+              return [p.x, p.y];
+            },
+            size.x,
+            size.y,
+            state.dark
+          );
+        },
+      });
+
+      function drawHlToContext(ctx, centers, projectFn, w, h, dark) {
+        const halo = dark ? "#0b1120" : "#ffffff";
+        ctx.save();
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.lineJoin = "round";
+
+        for (const c of centers) {
+          const [px, py] = projectFn(c.lon, c.lat);
+          if (px < 18 || px > w - 18 || py < 18 || py > h - 24) continue;
+          const color = c.type === "H" ? (dark ? "#60a5fa" : "#0033cc") : (dark ? "#f87171" : "#dc2626");
+
+          ctx.font = "900 24px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+          ctx.strokeStyle = halo;
+          ctx.lineWidth = 4.6;
+          ctx.strokeText(c.type, px, py);
+          ctx.fillStyle = color;
+          ctx.fillText(c.type, px, py);
+
+          const pStr = String(Math.round(c.val));
+          ctx.font = "800 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+          ctx.lineWidth = 3.6;
+          ctx.strokeText(pStr, px, py + 18);
+          ctx.fillText(pStr, px, py + 18);
+        }
+        ctx.restore();
+      }
+
+      const EXTRA_STATIONS = [
+        ["Fryeburg", 43.99, -70.95, 5, false],
+        ["Mt. Washington", 44.27, -71.30, 5, false],
+        ["Conway", 44.03, -71.15, 5, false],
+        ["Laconia", 43.53, -71.47, 5, false],
+        ["Keene", 42.93, -72.28, 5, false],
+        ["Brattleboro", 42.85, -72.56, 5, false],
+        ["Presque Isle", 46.68, -68.01, 5, false],
+        ["Waterville", 44.55, -69.63, 5, false],
+        ["Rockland", 44.10, -69.11, 5, false],
+        ["Pittsfield", 42.45, -73.25, 5, false],
+        ["Plattsburgh", 44.70, -73.46, 5, false],
+        ["Watertown", 43.97, -75.91, 5, false],
+      ];
+
+      function sampleGridBilinear(grid, g, lat, lon) {
+        if (lat > g.lat_max || lat < g.lat_min || lon < g.lon_min || lon > g.lon_max) return NaN;
+        const fx = (lon - g.lon_min) / g.dx;
+        const fy = (g.lat_max - lat) / g.dy;
+        const x0 = Math.floor(fx);
+        const y0 = Math.floor(fy);
+        const x1 = Math.min(g.nx - 1, x0 + 1);
+        const y1 = Math.min(g.ny - 1, y0 + 1);
+        const tx = fx - x0;
+        const ty = fy - y0;
+        const v00 = grid[y0 * g.nx + x0];
+        const v10 = grid[y0 * g.nx + x1];
+        const v01 = grid[y1 * g.nx + x0];
+        const v11 = grid[y1 * g.nx + x1];
+        if (!Number.isFinite(v00) || !Number.isFinite(v10) || !Number.isFinite(v01) || !Number.isFinite(v11)) {
+          return grid[Math.min(g.ny - 1, Math.max(0, Math.round(fy))) * g.nx + Math.min(g.nx - 1, Math.max(0, Math.round(fx)))];
+        }
+        const top = v00 * (1 - tx) + v10 * tx;
+        const bot = v01 * (1 - tx) + v11 * tx;
+        return top * (1 - ty) + bot * ty;
+      }
+
+      function drawStationValuesToContext(ctx, projectFn, w, h, zoom, dark) {
+        if (state.product !== "snow" && state.product !== "precip") return;
+        const toggleEl = document.getElementById("toggle-station-values");
+        if (toggleEl && !toggleEl.checked) return;
+        const cycle = state.cycle;
+        const active = state.activeGrid;
+        if (!cycle || !active) return;
+
+        const threshold = state.product === "snow" ? 0.1 : 0.05;
+        const decimals = state.product === "snow" ? 1 : 2;
+        const maxLabels = zoom >= 8 ? 110 : zoom >= 6 ? 75 : 45;
+
+        const pool = CITIES.concat(EXTRA_STATIONS)
+          .filter(([, , , tier]) =>
+            tier === 1 ||
+            (tier === 2 && zoom >= 5) ||
+            (tier === 3 && zoom >= 6) ||
+            (tier === 4 && zoom >= 7) ||
+            (tier === 5 && zoom >= 8)
+          )
+          .sort((a, b) => a[3] - b[3]);
+
+        const placed = [];
+        ctx.save();
+        ctx.font = "700 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+
+        for (const [name, lat, lon] of pool) {
+          if (placed.length >= maxLabels) break;
+          const val = sampleGridBilinear(active, cycle.grid, lat, lon);
+          if (!Number.isFinite(val) || val < threshold) continue;
+
+          const [px, py] = projectFn(lon, lat);
+          if (px < 24 || px > w - 24 || py < 20 || py > h - 84) continue;
+
+          const text = `${name} ${val.toFixed(decimals)}"`;
+          const padX = 5;
+          const boxW = ctx.measureText(text).width + padX * 2;
+          const boxH = 16;
+          const box = {
+            l: px - boxW / 2,
+            r: px + boxW / 2,
+            t: py - boxH / 2 + 12,
+            b: py + boxH / 2 + 12,
+          };
+
+          if (placed.some((p) => !(box.r < p.l || box.l > p.r || box.b < p.t || box.t > p.b))) continue;
+          placed.push(box);
+
+          ctx.fillStyle = dark ? "rgba(15, 23, 42, 0.84)" : "rgba(255, 255, 255, 0.90)";
+          ctx.beginPath();
+          ctx.roundRect(box.l, box.t, boxW, boxH, 4);
+          ctx.fill();
+
+          ctx.strokeStyle = dark ? "rgba(148, 163, 184, 0.75)" : "rgba(15, 23, 42, 0.35)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          ctx.fillStyle = dark ? "#f8fafc" : "#0f172a";
+          ctx.fillText(text, px, (box.t + box.b) / 2);
+        }
+        ctx.restore();
+      }
+
+      const StationValuesCanvasLayer = L.Layer.extend({
+        onAdd(m) {
+          this._map = m;
+          this._canvas = L.DomUtil.create("canvas", "aifs-stations-canvas");
+          this._canvas.style.position = "absolute";
+          this._canvas.style.pointerEvents = "none";
+          m.getPane("stationsPane").appendChild(this._canvas);
+          m.on("moveend zoomend resize", this._draw, this);
+          this._draw();
+        },
+        onRemove(m) {
+          m.off("moveend zoomend resize", this._draw, this);
+          if (this._canvas && this._canvas.parentNode) {
+            this._canvas.parentNode.removeChild(this._canvas);
+          }
+        },
+        redraw() {
+          this._draw();
+        },
+        _draw() {
+          if (!this._map || !this._canvas) return;
+          const size = this._map.getSize();
+          const topLeft = this._map.containerPointToLayerPoint([0, 0]);
+          L.DomUtil.setPosition(this._canvas, topLeft);
+
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(1, Math.round(size.x * dpr));
+          const h = Math.max(1, Math.round(size.y * dpr));
+          if (this._canvas.width !== w || this._canvas.height !== h) {
+            this._canvas.width = w;
+            this._canvas.height = h;
+          }
+          this._canvas.style.width = `${size.x}px`;
+          this._canvas.style.height = `${size.y}px`;
+
+          const ctx = this._canvas.getContext("2d");
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, size.x, size.y);
+
+          drawStationValuesToContext(
+            ctx,
+            (lon, lat) => {
+              const p = this._map.latLngToContainerPoint([lat, lon]);
+              return [p.x, p.y];
+            },
+            size.x,
+            size.y,
+            this._map.getZoom(),
+            state.dark
+          );
+        },
+      });
+
+      const gridLayer = new GridCanvasLayer().addTo(map);
+      const thicknessLayer = new ThicknessCanvasLayer().addTo(map);
+      const mslpLayer = new MslpCanvasLayer().addTo(map);
+      const hlLayer = new HlCanvasLayer().addTo(map);
+      const stationsLayer = new StationValuesCanvasLayer().addTo(map);
+
+      // =========================================================================
+      // Vector Administrative Boundaries & Theme Styling
+      // =========================================================================
+      function themeColors() {
+        return state.dark
+          ? {
+              ocean: "#0b1623",
+              land: "#1e293b",
+              border: "#cbd5e1",
+              state: "#94a3b8",
+              county: "#475569",
+              coast: "#cbd5e1",
+              lakeStroke: "#64748b",
+            }
+          : {
+              ocean: "#cfe4f2",
+              land: "#ffffff",
+              border: "#0f172a",
+              state: "#334155",
+              county: "#94a3b8",
+              coast: "#1e293b",
+              lakeStroke: "#475569",
+            };
+      }
+
+      function applyBoundaryTheme() {
+        const c = themeColors();
+        if (state.boundaryLayers.land) {
+          state.boundaryLayers.land.setStyle({ fillColor: c.land, fillOpacity: 1, stroke: false });
+        }
+        if (state.boundaryLayers.borders) {
+          state.boundaryLayers.borders.setStyle({ color: c.border, opacity: 0.94 });
+        }
+        if (state.boundaryLayers.statesUs) {
+          state.boundaryLayers.statesUs.setStyle({ color: c.state, opacity: 0.9 });
+        }
+        if (state.boundaryLayers.admin1) {
+          state.boundaryLayers.admin1.setStyle({ color: c.state, opacity: 0.85 });
+        }
+        if (state.boundaryLayers.counties) {
+          state.boundaryLayers.counties.setStyle({ color: c.county });
+        }
+        if (state.boundaryLayers.lakes) {
+          state.boundaryLayers.lakes.setStyle({ fillColor: c.ocean, fillOpacity: 0.35, color: c.lakeStroke });
+        }
+        if (state.boundaryLayers.coast) {
+          state.boundaryLayers.coast.setStyle({ color: c.coast, opacity: 0.92 });
+        }
+        thicknessLayer.redraw();
+        mslpLayer.redraw();
+        hlLayer.redraw();
+        stationsLayer.redraw();
+      }
+
+      async function fetchLocalBoundary(key) {
+        const response=await fetch("boundaries/"+key+".json");
+        if(!response.ok) throw Error("Boundary "+key+": HTTP "+response.status);
+        return response.json();
+      }
+      let countyLoading=null;
+      const boundaryOptions={
+        land:["baseLandPane",c=>({fillColor:c.land,fillOpacity:1,stroke:false})],
+        borders:["bordersPane",c=>({color:c.border,weight:1.5,opacity:.94})],
+        statesUs:["statesPane",c=>({color:c.state,weight:1,opacity:.9})],
+        counties:["countiesPane",c=>({color:c.county,weight:.4,opacity:.45})],
+        lakes:["lakesPane",c=>({fillColor:c.ocean,fillOpacity:.35,color:c.lakeStroke,weight:.75,opacity:.9})],
+        coast:["coastPane",c=>({color:c.coast,weight:1,opacity:.92})],
+        admin1:["statesPane",c=>({color:c.state,weight:.85,opacity:.85})]
+      };
+      async function installBoundary(key) {
+        const geo=await fetchLocalBoundary(key);
+        const [pane,style]=boundaryOptions[key];
+        state.geoData[key]=geo;
+        state.boundaryLayers[key]=L.geoJSON(geo,{pane,interactive:false,style:style(themeColors())});
+        if(key==="land")state.boundaryLayers[key].addTo(map);
+      }
+      async function ensureCounties(){
+        if(state.boundaryLayers.counties||countyLoading)return countyLoading;
+        countyLoading=installBoundary("counties").then(()=>updateZoomHierarchy()).catch(e=>console.warn(e)).finally(()=>countyLoading=null);
+        return countyLoading;
+      }
+      async function loadBoundaries() {
+        await Promise.allSettled(["land","borders","statesUs","lakes","coast","admin1"].map(key=>installBoundary(key).catch(e=>console.warn(e))));
+        STATE_LABELS.forEach(([name, lat, lon, minZoom]) => {
+          const m = L.marker([lat, lon], {
+            pane: "stateLabelsPane",
+            interactive: false,
+            icon: L.divIcon({
+              className: "state-label",
+              iconSize: [0, 0],
+              html: `<span>${name}</span>`,
+            }),
+          });
+          m._minZoom = minZoom;
+          state.stateMarkers.push(m);
+        });
+
+        CITIES.forEach(([name, lat, lon, tier, isCap]) => {
+          const sym = isCap ? "city-symbol-cap" : "city-symbol-city";
+          const m = L.marker([lat, lon], {
+            pane: "citiesPane",
+            interactive: false,
+            icon: L.divIcon({
+              className: "city-label",
+              iconSize: [0, 0],
+              html: `<span><b class="${sym}"></b>${name}</span>`,
+            }),
+          });
+          m._tier = tier;
+          state.cityMarkers.push(m);
+        });
+        updateZoomHierarchy();
+      }
+
+      function updateZoomHierarchy() {
+        const z = map.getZoom();
+        const showCounties = document.getElementById("toggle-counties").checked;
+        const showStates = document.getElementById("toggle-states").checked;
+        const showLakes = document.getElementById("toggle-lakes").checked;
+        const showBorders = document.getElementById("toggle-borders").checked;
+        const showStateLabels = document.getElementById("toggle-state-labels").checked;
+        const showCities = document.getElementById("toggle-cities").checked;
+
+        if (!state.boundaryLayers.counties && showCounties && z >= 5) ensureCounties();
+        if (state.boundaryLayers.counties) {
+          if (showCounties && z >= 5) {
+            if (!map.hasLayer(state.boundaryLayers.counties)) map.addLayer(state.boundaryLayers.counties);
+            const w = z >= 7 ? 0.75 : z >= 6 ? 0.6 : 0.45;
+            const op = z >= 7 ? 0.72 : z >= 6 ? 0.58 : 0.45;
+            state.boundaryLayers.counties.setStyle({ weight: w, opacity: op });
+          } else if (map.hasLayer(state.boundaryLayers.counties)) {
+            map.removeLayer(state.boundaryLayers.counties);
+          }
+        }
+
+        ["statesUs", "admin1"].forEach((k) => {
+          const layer = state.boundaryLayers[k];
+          if (!layer) return;
+          if (showStates) {
+            if (!map.hasLayer(layer)) map.addLayer(layer);
+            layer.setStyle({ weight: z >= 7 ? 1.35 : 0.95 });
+          } else if (map.hasLayer(layer)) {
+            map.removeLayer(layer);
+          }
+        });
+
+        ["lakes", "coast"].forEach((k) => {
+          const layer = state.boundaryLayers[k];
+          if (!layer) return;
+          if (showLakes) {
+            if (!map.hasLayer(layer)) map.addLayer(layer);
+          } else if (map.hasLayer(layer)) {
+            map.removeLayer(layer);
+          }
+        });
+
+        if (state.boundaryLayers.borders) {
+          if (showBorders) {
+            if (!map.hasLayer(state.boundaryLayers.borders)) map.addLayer(state.boundaryLayers.borders);
+            state.boundaryLayers.borders.setStyle({ weight: z >= 7 ? 2.0 : 1.5 });
+          } else if (map.hasLayer(state.boundaryLayers.borders)) {
+            map.removeLayer(state.boundaryLayers.borders);
+          }
+        }
+
+        state.stateMarkers.forEach((m) => {
+          const vis = showStateLabels && z >= m._minZoom && z <= 8;
+          if (vis && !map.hasLayer(m)) m.addTo(map);
+          if (!vis && map.hasLayer(m)) map.removeLayer(m);
+        });
+
+        state.cityMarkers.forEach((m) => {
+          const vis = showCities && (
+            m._tier === 1 ||
+            (m._tier === 2 && z >= 5) ||
+            (m._tier === 3 && z >= 6) ||
+            (m._tier === 4 && z >= 7)
+          );
+          if (vis && !map.hasLayer(m)) m.addTo(map);
+          if (!vis && map.hasLayer(m)) map.removeLayer(m);
+        });
+      }
+
+      map.on("zoomend", updateZoomHierarchy);
+      ["toggle-counties", "toggle-states", "toggle-lakes", "toggle-borders", "toggle-state-labels", "toggle-cities"].forEach((id) => {
+        document.getElementById(id).addEventListener("change", updateZoomHierarchy);
+      });
+      document.getElementById("toggle-station-values").addEventListener("change", () => stationsLayer.redraw());
+
+      // =========================================================================
+      // Data Loading (fflate unzip) & Rolling Window Computation
+      // =========================================================================
+      const FRAME_CACHE_LIMIT = 24;
+      let frameWorker = null, workerSeq = 0;
+      const workerJobs = new Map();
+      try {
+        frameWorker = new Worker("js/frame-worker.js");
+        frameWorker.onmessage = ({data}) => {
+          const job = workerJobs.get(data.id);
+          if (!job) return;
+          workerJobs.delete(data.id);
+          data.error ? job.reject(Error(data.error)) : job.resolve(data.frame);
+        };
+        frameWorker.onerror = () => {
+          frameWorker.terminate(); frameWorker = null;
+          for (const job of workerJobs.values()) job.reject(Error("decode worker failed"));
+          workerJobs.clear();
+        };
+      } catch (_) { frameWorker = null; }
+
+      async function decodeFrame(buffer, expected) {
+        if (frameWorker) {
+          try {
+            // Keep original buffer for a worker failure fallback.
+            return await new Promise((resolve,reject) => {
+              const id=++workerSeq;
+              workerJobs.set(id,{resolve,reject});
+              const copy=buffer.slice(0);
+              frameWorker.postMessage({id,buffer:copy,expected},[copy]);
+            });
+          } catch (err) { if (frameWorker) throw err; }
+        }
+        return FrameCodec.decode(fflate.unzipSync(new Uint8Array(buffer)),expected);
+      }
+
+      function lruSet(cache,key,value,limit) {
+        cache.delete(key); cache.set(key,value);
+        while (cache.size>limit) cache.delete(cache.keys().next().value);
+      }
+      async function loadStepFrame(cycle, stepH) {
+        const url=cycle.files[String(stepH)];
+        if (!url) throw Error("Missing forecast step "+stepH);
+        const key=url;
+        if (state.cache.has(key)) {
+          const frame=state.cache.get(key); lruSet(state.cache,key,frame,FRAME_CACHE_LIMIT); return frame;
+        }
+        if (state.inFlight.has(key)) return state.inFlight.get(key);
+        const task=(async()=>{
+          const res=await fetch(url, {cache:cycle.schema_version>=7?"default":"no-cache"});
+          if (!res.ok) throw Error(`HTTP ${res.status} fetching ${url}`);
+          const frame=await decodeFrame(await res.arrayBuffer(),{
+            id:cycle.id,step:stepH,nx:cycle.grid.nx,ny:cycle.grid.ny,
+            schema:cycle.schema_version,algorithm:cycle.algorithm_version
+          });
+          lruSet(state.cache,key,frame,FRAME_CACHE_LIMIT);
+          return frame;
+        })();
+        state.inFlight.set(key,task);
+        try { return await task; } finally { state.inFlight.delete(key); }
+      }
+
+      async function cumulativeGrid(cycle, stepH, field, requestId) {
+        const key=(cycle.revision||cycle.id)+":"+field;
+        let cache=state.cumulative.get(key);
+        if (!cache) { cache=new Map(); lruSet(state.cumulative,key,cache,4); }
+        const n=cycle.grid.nx*cycle.grid.ny;
+        let best=0;
+        for (const h of cache.keys()) if (h<=stepH&&h>best) best=h;
+        let total=best?new Float32Array(cache.get(best)):new Float32Array(n);
+        const pending=cycle.steps.filter(h=>h>best&&h<=stepH);
+        for(let j=0;j<pending.length;j+=4) {
+          if (requestId!==state.requestId) return null;
+          const hs=pending.slice(j,j+4);
+          const frames=await Promise.all(hs.map(h=>loadStepFrame(cycle,h)));
+          if (requestId!==state.requestId) return null;
+          for(let k=0;k<frames.length;k++){
+            const a=frames[k].arrays[field]; if(!a) throw Error("Missing accumulation field "+field);
+            for(let i=0;i<n;i++) total[i]+=a[i];
+            cache.set(hs[k],new Float32Array(total));
+          }
+        }
+        return total;
+      }
+
+      function syncSynopticToggleUI() {
+        const hasMsl = !!(state.cycle && state.currentFrame && state.currentFrame.arrays.msl_hpa);
+        const hasThickness = !!(state.cycle && state.cycle.has_thickness_dam !== false && state.currentFrame && state.currentFrame.arrays.thickness_dam);
+        const hasTw2m = !!(state.currentFrame && state.currentFrame.arrays.tw2m_c);
+        const hasTwAloft = !!(state.currentFrame && state.currentFrame.arrays.tw_aloft_max_c);
+        const mslpOn = !!state.mslpByProduct[state.product];
+        const hlOn = !!state.hlByProduct[state.product];
+        const thicknessOn = !!state.thicknessByProduct[state.product];
+        const tw2mOn = !!state.tw2mByProduct[state.product];
+        const twAloftOn = !!state.twAloftByProduct[state.product];
+        const thicknessDisabled = !hasThickness && !!state.currentFrame;
+        const tw2mDisabled = !hasTw2m && !!state.currentFrame;
+        const twAloftDisabled = !hasTwAloft && !!state.currentFrame;
+
+        elToggleMslp.checked = mslpOn;
+        elToggleHL.checked = hlOn;
+        elToggleThickness.checked = thicknessOn;
+        if (elToggleTw2m) elToggleTw2m.checked = tw2mOn;
+        if (elToggleTwAloft) elToggleTwAloft.checked = twAloftOn;
+        elToggleMslp.disabled = !hasMsl && !!state.currentFrame;
+        elToggleHL.disabled = !hasMsl && !!state.currentFrame;
+        elToggleThickness.disabled = thicknessDisabled;
+        if (elToggleTw2m) elToggleTw2m.disabled = tw2mDisabled;
+        if (elToggleTwAloft) elToggleTwAloft.disabled = twAloftDisabled;
+
+        const isPtype = state.product === "ptype";
+        elPillMslp.classList.toggle("hidden", !isPtype);
+        elPillHL.classList.toggle("hidden", !isPtype);
+        elPillThickness.classList.toggle("hidden", !isPtype);
+        if (elPillTw2m) elPillTw2m.classList.toggle("hidden", !isPtype);
+        if (elPillTwAloft) elPillTwAloft.classList.toggle("hidden", !isPtype);
+        elPillDivider.classList.toggle("hidden", !isPtype);
+
+        elPillMslp.classList.toggle("on", mslpOn);
+        elPillHL.classList.toggle("on", hlOn);
+        elPillThickness.classList.toggle("on", thicknessOn && !thicknessDisabled);
+        if (elPillTw2m) elPillTw2m.classList.toggle("on", tw2mOn && !tw2mDisabled);
+        if (elPillTwAloft) elPillTwAloft.classList.toggle("on", twAloftOn && !twAloftDisabled);
+        elPillMslp.disabled = elToggleMslp.disabled;
+        elPillHL.disabled = elToggleHL.disabled;
+        elPillThickness.disabled = thicknessDisabled;
+        if (elPillTw2m) elPillTw2m.disabled = tw2mDisabled;
+        if (elPillTwAloft) elPillTwAloft.disabled = twAloftDisabled;
+      }
+
+      function setMslpToggle(val) {
+        state.mslpByProduct[state.product] = val;
+        syncSynopticToggleUI();
+        recomputeMslp();
+        mslpLayer.redraw();
+        renderLegend();
+      }
+
+      function setHlToggle(val) {
+        state.hlByProduct[state.product] = val;
+        syncSynopticToggleUI();
+        recomputeMslp();
+        hlLayer.redraw();
+      }
+
+      function setThicknessToggle(val) {
+        state.thicknessByProduct[state.product] = val;
+        syncSynopticToggleUI();
+        recomputeThickness();
+        thicknessLayer.redraw();
+        renderLegend();
+      }
+
+      function setTw2mToggle(val) {
+        state.tw2mByProduct[state.product] = val;
+        syncSynopticToggleUI();
+        recomputeThickness();
+        thicknessLayer.redraw();
+        renderLegend();
+      }
+
+      function setTwAloftToggle(val) {
+        state.twAloftByProduct[state.product] = val;
+        syncSynopticToggleUI();
+        recomputeThickness();
+        thicknessLayer.redraw();
+        renderLegend();
+      }
+
+      function formatValidTime(iso, stepH) {
+        const d = new Date(iso);
+        const opts = {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          timeZone: state.tz,
+          timeZoneName: "short",
+        };
+        const formatted = new Intl.DateTimeFormat("en-US", opts).format(d).replace(/, (?=\d{1,2}:\d{2})/, ", ");
+        return `Hour ${stepH} \u00b7 ${formatted}`;
+      }
+
+      function formatShortInit(iso) {
+        const d = new Date(iso);
+        return d.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+      }
+
+      function renderLegend() {
+        const p = state.product;
+        elLegendCard.classList.toggle("wide-ptype", p === "ptype");
+
+        if (p === "ptype") {
+          elLegendTitle.textContent = "6-Hour Precip Rate & Ending Type";
+          const hasThickness = !!(state.currentFrame && state.currentFrame.arrays.thickness_dam);
+          const mslpTag = state.mslpByProduct.ptype ? " \u00b7 MSLP (4 hPa)" : "";
+          const thicknessTag = (state.thicknessByProduct.ptype && hasThickness) ? " \u00b7 1000\u2013500 dam (6 dam, 540 bold)" : "";
+          elLegendSub.textContent = `in/hr (6h avg) \u00b7 max: ${state.activeMax.toFixed(2)} in/hr${mslpTag}${thicknessTag}`;
+
+          elLegendBody.innerHTML = `<div class="ptype-grid">
+            ${[
+              ["Rain", PTYPE_STOPS[1]],
+              ["Snow", PTYPE_STOPS[2]],
+              ["Sleet", PTYPE_STOPS[3]],
+              ["Freezing Rain", PTYPE_STOPS[4]],
+              ["Mix", PTYPE_STOPS[5]],
+            ].map(([name, stops]) => `
+              <div class="ptype-item">
+                <span class="ptype-item-label">${name}</span>
+                <div class="ptype-grad" style="background:${cssGradientFromStops(stops)}"></div>
+                <div class="ptype-ticks">${RATE_LABELS.map((l) => `<span>${l}</span>`).join("")}</div>
+              </div>
+            `).join("")}
+          </div>`;
+          const pm = (state.currentFrame && state.currentFrame.header.ptype_method) || (state.cycle && state.cycle.ptype_method) || "";
+          const ptypeLbl = pm === "birk2021_terrain_prob" ? "Modified Bourgouin • Mix = possible phase transition" : pm.startsWith("birk_bourgouin_tw") ? "Legacy Birk–Bourgouin Tw" : "Precip type";
+          elLegendFoot.textContent =
+            `${ptypeLbl} \u00b7 Rates 0.1\u201340 mm/hr -> in/hr. ECMWF AIFS Single 0.25\u00b0 (CC-BY-4.0) \u00b7 Natural Earth (10m/50m), US Census`;
+          return;
+        }
+
+        const winCount = state.activeWindowSteps.length;
+        const winActualH = winCount * 6;
+        const isTotal = state.windowH === "total";
+        const winLabel = isTotal ? `Cumulative (0–${winActualH}h)` : `${state.windowH}-Hour Total`;
+        const partial = (!isTotal && winActualH < state.windowH) ? ` (partial ${winActualH}h from F+000)` : "";
+
+        if (p === "snow") {
+          elLegendTitle.textContent = `${winLabel} Accumulated Snowfall`;
+          elLegendSub.textContent = `Inches \u00b7 highest in the domain: ${state.activeMax.toFixed(1)} in${partial}`;
+          const swatches = SNOW_RAMP.map((b) => `<span style="background:rgb(${b.rgb[0]},${b.rgb[1]},${b.rgb[2]})"></span>`).join("");
+          const ticks = SNOW_RAMP.map((b) => `<span>${b.label}</span>`).join("");
+          const sm = (state.currentFrame && state.currentFrame.header.snow_method) || (state.cycle && state.cycle.snow_method) || "";
+          const methodTxt = state.cycle && state.cycle.schema_version >= 7 ? (sm.startsWith("aifs_sf_") ? "Native AIFS sf × mean endpoint DGZ SLR" : "Thermal phase-share proxy × mean endpoint DGZ SLR") :
+            sm === "aifs_sf_dgz_tw_omega"
+              ? "AIFS sf \u00d7 DGZ/RH_i/\u03c9/Tw SLR (4:1\u201325:1)"
+              : sm === "aifs_sf_dgz_tw_no_omega"
+                ? "AIFS sf \u00d7 DGZ/RH_i/Tw SLR (no \u03c9, 4:1\u201325:1)"
+                : sm === "aifs_sf_t2m_fallback"
+                  ? "AIFS sf \u00d7 T2m SLR fallback (6:1\u201320:1)"
+                  : sm === "aifs_sf_slr"
+                    ? "AIFS native sf \u00d7 T2m SLR (6:1\u201320:1)"
+                    : sm === "thermal_ptype_dgz_tw_omega"
+                      ? "Birk\u2013Bourgouin tp \u00d7 DGZ/RH_i/\u03c9/Tw SLR (4:1\u201325:1)"
+                      : sm === "thermal_ptype_dgz_tw_no_omega"
+                        ? "Birk\u2013Bourgouin tp \u00d7 DGZ/RH_i/Tw SLR (no \u03c9, 4:1\u201325:1)"
+                        : sm === "thermal_ptype_t2m_fallback"
+                          ? "Birk\u2013Bourgouin tp \u00d7 T2m SLR fallback (6:1\u201320:1)"
+                          : "4-class p-type SWE \u00d7 variable SLR (legacy)";
+          elLegendBody.innerHTML = `<div class="cbar-wrap">
+            <div class="cbar-strip">${swatches}</div>
+            <div class="cbar-ticks edge-left">${ticks}</div>
+          </div>`;
+          elLegendFoot.textContent =
+            `Snowfall: ${methodTxt}. ECMWF AIFS Single 0.25\u00b0 (CC-BY-4.0) \u00b7 Natural Earth (10m/50m), US Census`;
+        } else {
+          elLegendTitle.textContent = `${winLabel} Accumulated Precipitation`;
+          elLegendSub.textContent = `Inches (liquid eq.) \u00b7 highest in the domain: ${state.activeMax.toFixed(2)} in${partial}`;
+          const swatches = [`<span style="background:#ffffff"></span>`]
+            .concat(PRECIP_RAMP.map((b) => `<span style="background:rgb(${b.rgb[0]},${b.rgb[1]},${b.rgb[2]})"></span>`))
+            .join("");
+          const tickLabels = ["0.01", "0.1", "0.25", "0.5", "1", "1.5", "2", "3", "4", "6", "8", "10", "15", "20", "30", "50"];
+          const ticks = tickLabels.map((l) => `<span>${l}</span>`).join("");
+          elLegendBody.innerHTML = `<div class="cbar-wrap">
+            <div class="cbar-strip">${swatches}</div>
+            <div class="cbar-ticks" style="justify-content:space-between;padding-left:3.5%">${ticks}</div>
+          </div>`;
+          elLegendFoot.textContent =
+            "Liquid equivalent precipitation (in). ECMWF AIFS Single 0.25\u00b0 (CC-BY-4.0) \u00b7 Natural Earth (10m/50m), US Census";
+        }
+      }
+
+      async function selectStep(idx) {
+        const cycle=state.cycle;if(!cycle)return;
+        const requestId=++state.requestId,product=state.product,windowH=state.windowH;
+        const clamped=Math.max(0,Math.min(cycle.steps.length-1,idx));
+        state.stepIdx=clamped;elSlider.value=String(clamped);state.loading=true;
+        document.getElementById("btn-png").disabled=true;
+        const stepH=cycle.steps[clamped];
+        const neededSteps=product==="ptype"?[stepH]:windowH==="total"?cycle.steps.filter(s=>s<=stepH):
+          cycle.steps.filter(s=>s<=stepH&&s>stepH-windowH);
+        const isCurrent=()=>requestId===state.requestId&&state.cycle===cycle&&state.product===product&&state.windowH===windowH;
+        if(state.displayedProduct!==product) {
+          state.activeGrid=null;state.currentFrame=null;state.activeMax=0;state.activeWindowSteps=[];
+          recomputeMslp();recomputeThickness();gridLayer.redraw();mslpLayer.redraw();hlLayer.redraw();thicknessLayer.redraw();stationsLayer.redraw();
+        }
+        try {
+          const n=cycle.grid.nx*cycle.grid.ny;
+          let latestFrame,out;
+          if(product!=="ptype"&&windowH==="total"){
+            const field=product==="snow"?"snow_6h_in":"precip_6h_in";
+            [latestFrame,out]=await Promise.all([loadStepFrame(cycle,stepH),cumulativeGrid(cycle,stepH,field,requestId)]);
+            if(!out||!isCurrent())return;
+          } else {
+            const frames=await Promise.all(neededSteps.map(s=>loadStepFrame(cycle,s)));
+            if(!isCurrent())return;
+            latestFrame=frames[frames.length-1];out=new Float32Array(n);
+            if(product==="ptype"){
+              const a=latestFrame.arrays.precip_6h_in;
+              for(let i=0;i<n;i++)out[i]=a[i]/6;
+            } else {
+              const field=product==="snow"?"snow_6h_in":"precip_6h_in";
+              for(const fr of frames){
+                const a=fr.arrays[field];if(!a)throw Error("Missing "+field);
+                for(let i=0;i<n;i++)out[i]+=a[i];
+              }
+            }
+          }
+          if(!isCurrent())return;
+          let max=0;for(const value of out)if(Number.isFinite(value)&&value>max)max=value;
+          state.currentFrame=latestFrame;state.activeWindowSteps=neededSteps;state.activeGrid=out;state.activeMax=max;
+          state.displayedProduct=product;state.loading=false;
+          document.getElementById("btn-png").disabled=false;
+          elBanner.classList.add("hidden");
+          elTimeReadout.textContent=formatValidTime(latestFrame.header.valid_time_utc,stepH);
+          recomputeMslp();recomputeThickness();syncSynopticToggleUI();renderLegend();
+          gridLayer.redraw();thicknessLayer.redraw();mslpLayer.redraw();hlLayer.redraw();stationsLayer.redraw();
+          // One-frame prefetch; errors do not replace the active selection.
+          const next=cycle.steps[clamped+1];if(state.playing&&next)loadStepFrame(cycle,next).catch(()=>{});
+        }catch(err){
+          if(!isCurrent())return;
+          state.loading=false;state.activeGrid=null;state.currentFrame=null;state.activeWindowSteps=[];state.activeMax=0;
+          recomputeMslp();recomputeThickness();gridLayer.redraw();mslpLayer.redraw();hlLayer.redraw();thicknessLayer.redraw();stationsLayer.redraw();stopPlay();
+          showBanner(`Failed to load step F+${stepH}h: ${err.message}`);
+        }
+      }
+
+      function selectCycle(cycleId) {
+        const found = state.manifest.cycles.find((c) => c.id === cycleId);
+        if (!found) return;
+        state.cycle = found;
+        state.currentFrame = null;
+        state.activeGrid = null;
+        state.mslpContours = [];
+        state.thicknessContours = [];
+        state.tw2mContours = [];
+        state.twAloftContours = [];
+        state.hlCenters = [];
+
+        elSlider.max = String(found.steps.length - 1);
+        const demoBadge = found.source_channel === "synthetic-demo" ? " [DEMO DATA]" : (found.schema_version < 7 ? " • Legacy algorithm (awaiting refresh)" : "");
+        elRunMeta.textContent =
+          `${found.cycle} Init: ${formatShortInit(found.init_time_utc)} \u2022 ${found.resolution} \u2022 F+006\u2013F+${found.steps[found.steps.length - 1]}${demoBadge}`;
+
+        if (!state.fittedOnce) {
+          fitConus();
+          state.fittedOnce = true;
+        }
+
+        // Start on a rich synoptic storm step in demo or F+024 for live runs
+        const defaultIdx = state.product === "ptype"
+          ? Math.min(3, found.steps.length - 1)
+          : Math.min(3, found.steps.length - 1);
+        selectStep(defaultIdx);
+      }
+
+      function fitConus() {
+        map.fitBounds([[24.0, -125.0], [51.5, -65.0]], { padding: [20, 20] });
+      }
+
+      function fitNortheast() {
+        map.fitBounds([[40.4, -75.8], [46.6, -66.8]], { padding: [20, 20] });
+      }
+
+      function showBanner(msg) {
+        elBanner.textContent = msg;
+        elBanner.classList.remove("hidden");
+      }
+
+      function syncWindowControl() {
+        if (state.product === "ptype") {
+          elWindow.disabled = true;
+          if (!elWindow.querySelector('option[value="6avg"]')) {
+            const opt = document.createElement("option");
+            opt.value = "6avg";
+            opt.textContent = "6-hour avg";
+            elWindow.appendChild(opt);
+          }
+          elWindow.value = "6avg";
+        } else {
+          const avgOpt = elWindow.querySelector('option[value="6avg"]');
+          if (avgOpt) avgOpt.remove();
+          elWindow.disabled = false;
+          elWindow.value = String(state.windowH);
+        }
+      }
+
+      // =========================================================================
+      // Hover Readout Inspector
+      // =========================================================================
+      map.on("mousemove", (e) => {
+        const frame = state.currentFrame;
+        const cycle = state.cycle;
+        const active = state.activeGrid;
+        if (state.loading || !frame || !cycle || !active) {
+          elReadout.classList.add("hidden");
+          return;
+        }
+        const g = cycle.grid;
+        const { lat, lng: lon } = e.latlng;
+        if (lat < g.lat_min || lat > g.lat_max || lon < g.lon_min || lon > g.lon_max) {
+          elReadout.classList.add("hidden");
+          return;
+        }
+
+        const r = Math.min(g.ny - 1, Math.max(0, Math.round((g.lat_max - lat) / g.dy)));
+        const c = Math.min(g.nx - 1, Math.max(0, Math.round((lon - g.lon_min) / g.dx)));
+        const i = r * g.nx + c;
+
+        const a = frame.arrays;
+        const t2mC = a.t2m_c ? a.t2m_c[i] : null;
+        const t2mF = t2mC !== null ? ((t2mC * 9) / 5 + 32).toFixed(1) : "\u2014";
+        const msl = a.msl_hpa ? `${a.msl_hpa[i].toFixed(1)} hPa` : "\u2014";
+        const rawPCode = a.ptype ? a.ptype[i] : 0;
+        const isMixRo = a.ptype_mix && a.ptype_mix[i] === 1 && rawPCode !== 0;
+        const pCode = isMixRo ? 5 : rawPCode;
+        const pInfo = PTYPE_META[pCode] || PTYPE_META[0];
+        const probLine = a.ptype_rain_prob ? `Conditional scores (if precip): RA ${a.ptype_rain_prob[i]}% · SN ${a.ptype_snow_prob[i]}% · PL ${a.ptype_sleet_prob[i]}% · FZRA ${a.ptype_frzr_prob[i]}%<br>` : "";
+        const zeroLine = a.tw_zero_agl_m && Number.isFinite(a.tw_zero_agl_m[i]) ? `Lowest Tw=0°C: ${Math.round(a.tw_zero_agl_m[i]*3.28084)} ft AGL<br>` : "";
+        const rateInHr = a.precip_6h_in ? (a.precip_6h_in[i] / 6.0).toFixed(3) : "\u2014";
+
+        let mainLine;
+        if (state.product === "ptype") {
+          mainLine = `Ending P-Type: <span class="ptype-chip" style="background:${pInfo.badge}">${pInfo.name}</span><br>` +
+                     `6h Avg Rate: <strong>${rateInHr} in/hr</strong><br>`;
+        } else if (state.product === "snow") {
+          const wLbl = state.windowH === "total" ? "Cumul." : `${state.windowH}h`;
+          mainLine = `${wLbl} Snowfall: <strong>${active[i].toFixed(2)} in</strong><br>` +
+                     `Ending P-Type: ${pInfo.name}<br>`;
+        } else {
+          const wLblP = state.windowH === "total" ? "Cumul." : `${state.windowH}h`;
+          mainLine = `${wLblP} Precip: <strong>${active[i].toFixed(2)} in</strong><br>` +
+                     `Ending P-Type: ${pInfo.name}<br>`;
+        }
+
+        elReadout.innerHTML =
+          `<strong>${lat.toFixed(2)}&deg;N, ${Math.abs(lon).toFixed(2)}&deg;${lon < 0 ? "W" : "E"}</strong><br>` +
+          mainLine +
+          (state.product === "ptype" ? probLine + zeroLine : "") +
+          `2m Temp: ${t2mF}&deg;F (${t2mC !== null ? t2mC.toFixed(1) : "\u2014"}&deg;C)<br>` +
+          (a.tw2m_c ? `2m Tw: ${((a.tw2m_c[i] * 9) / 5 + 32).toFixed(1)}&deg;F (${a.tw2m_c[i].toFixed(1)}&deg;C)<br>` : "") +
+          (a.tw_aloft_max_c && Number.isFinite(a.tw_aloft_max_c[i]) ? `Aloft Tw max: ${a.tw_aloft_max_c[i].toFixed(1)}&deg;C<br>` : "") +
+          `MSLP: ${msl}`;
+        elReadout.classList.remove("hidden");
+      });
+
+      map.on("mouseout", () => elReadout.classList.add("hidden"));
+
+      // =========================================================================
+      // Pure Canvas PNG Export (zero cross-origin taint!)
+      // =========================================================================
+      function exportPng() {
+        if (state.loading || !state.cycle || !state.currentFrame || !state.activeGrid) return;
+        const size = map.getSize();
+        const headerH = 54;
+        const legendH = state.product === "ptype" ? 90 : 78;
+        const outW = Math.max(820, size.x);
+        const mapH = Math.round(size.y * (outW / size.x));
+        const outH = headerH + mapH + legendH;
+
+        const c = document.createElement("canvas");
+        c.width = outW;
+        c.height = outH;
+        const ctx = c.getContext("2d");
+        const tc = themeColors();
+        const scaleX = outW / size.x;
+        const scaleY = mapH / size.y;
+
+        const proj = (lon, lat) => {
+          const p = map.latLngToContainerPoint([lat, lon]);
+          return [p.x * scaleX, headerH + p.y * scaleY];
+        };
+
+        // 1. Ocean fill inside map box
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, headerH, outW, mapH);
+        ctx.clip();
+        ctx.fillStyle = tc.ocean;
+        ctx.fillRect(0, headerH, outW, mapH);
+
+        // 2. Land polygons
+        const drawGeo = (geo, fill, stroke, lineW) => {
+          if (!geo) return;
+          const features = geo.type === "FeatureCollection" ? geo.features : [{ geometry: geo }];
+          ctx.beginPath();
+          const drawRing = (ring) => {
+            for (let i = 0; i < ring.length; i++) {
+              const [x, y] = proj(ring[i][0], ring[i][1]);
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+          };
+          const walkGeom = (geom) => {
+            if (!geom) return;
+            if (geom.type === "Polygon") geom.coordinates.forEach(drawRing);
+            else if (geom.type === "MultiPolygon") geom.coordinates.forEach((p) => p.forEach(drawRing));
+            else if (geom.type === "LineString") drawRing(geom.coordinates);
+            else if (geom.type === "MultiLineString") geom.coordinates.forEach(drawRing);
+          };
+          features.forEach((f) => walkGeom(f.geometry));
+          if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+          if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lineW; ctx.stroke(); }
+        };
+
+        drawGeo(state.geoData.land, tc.land, null, 0);
+
+        // 3. Draw data overlay canvas directly
+        if (gridLayer._canvas) {
+          ctx.globalAlpha = state.opacity;
+          ctx.drawImage(gridLayer._canvas, 0, headerH, outW, mapH);
+          ctx.globalAlpha = 1;
+        }
+
+        // 4. Vector boundaries matching active toggles
+        if (document.getElementById("toggle-lakes").checked) {
+          ctx.save();
+          ctx.globalAlpha = 0.35;
+          drawGeo(state.geoData.lakes, tc.ocean, null, 0);
+          ctx.restore();
+          drawGeo(state.geoData.lakes, null, tc.lakeStroke, 0.9);
+          drawGeo(state.geoData.coast, null, tc.coast, 1.1);
+        }
+        if (document.getElementById("toggle-counties").checked && map.getZoom() >= 5) {
+          const z = map.getZoom();
+          const cw = z >= 7 ? 0.75 : z >= 6 ? 0.6 : 0.45;
+          const cop = z >= 7 ? 0.72 : z >= 6 ? 0.58 : 0.45;
+          ctx.save();
+          ctx.globalAlpha = cop;
+          drawGeo(state.geoData.counties, null, tc.county, cw);
+          ctx.restore();
+        }
+        if (document.getElementById("toggle-states").checked) {
+          drawGeo(state.geoData.statesUs, null, tc.state, 1.1);
+          drawGeo(state.geoData.admin1, null, tc.state, 1.0);
+        }
+        if (document.getElementById("toggle-borders").checked) {
+          drawGeo(state.geoData.borders, null, tc.border, 1.7);
+        }
+
+        // 5. 1000-500 dam Thickness, MSLP & H/L
+        if (state.thicknessByProduct[state.product] && state.thicknessContours.length > 0) {
+          drawThicknessToContext(ctx, state.thicknessContours, proj, outW, headerH + mapH, state.dark);
+        }
+        if (state.twAloftByProduct[state.product] && state.twAloftContours.length > 0) {
+          drawTwZeroToContext(ctx, state.twAloftContours, proj, outW, headerH + mapH, state.dark, {
+            color: state.dark ? "#fb923c" : "#ea580c",
+            dash: [6, 4],
+            width: 2.0,
+            label: "0° Tw↑",
+          });
+        }
+        if (state.tw2mByProduct[state.product] && state.tw2mContours.length > 0) {
+          drawTwZeroToContext(ctx, state.tw2mContours, proj, outW, headerH + mapH, state.dark, {
+            color: state.dark ? "#f472b6" : "#db2777",
+            dash: [],
+            width: 2.2,
+            label: "0° Tw",
+          });
+        }
+        if (state.mslpByProduct[state.product] && state.mslpContours.length > 0) {
+          drawMslpToContext(ctx, state.mslpContours, proj, outW, headerH + mapH, state.dark);
+        }
+        if (state.hlByProduct[state.product] && state.hlCenters.length > 0) {
+          drawHlToContext(ctx, state.hlCenters, proj, outW, headerH + mapH, state.dark);
+        }
+        if (state.product !== "ptype") {
+          drawStationValuesToContext(ctx, proj, outW, headerH + mapH, map.getZoom(), state.dark);
+        }
+        ctx.restore();
+
+        // 6. Header bar
+        ctx.fillStyle = state.dark ? "#111c2d" : "#ffffff";
+        ctx.fillRect(0, 0, outW, headerH);
+        ctx.strokeStyle = state.dark ? "#334155" : "#cbd5e1";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, headerH);
+        ctx.lineTo(outW, headerH);
+        ctx.stroke();
+
+        ctx.fillStyle = state.dark ? "#f1f5f9" : "#0f172a";
+        ctx.font = "700 17px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        ctx.textAlign = "left";
+        ctx.fillText(`ECMWF AIFS \u2022 ${elLegendTitle.textContent}`, 14, 24);
+        ctx.fillStyle = state.dark ? "#cbd5e1" : "#475569";
+        ctx.font = "500 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        const stepH = state.currentFrame.header.step_h;
+        ctx.fillText(
+          `Init: ${formatShortInit(state.cycle.init_time_utc)}  |  Valid: ${formatValidTime(state.currentFrame.header.valid_time_utc, stepH)}`,
+          14,
+          43
+        );
+
+        // 7. Footer Legend bar
+        const fy = headerH + mapH;
+        ctx.fillStyle = state.dark ? "#111c2d" : "#ffffff";
+        ctx.fillRect(0, fy, outW, legendH);
+        ctx.beginPath();
+        ctx.moveTo(0, fy);
+        ctx.lineTo(outW, fy);
+        ctx.stroke();
+
+        if (state.product === "ptype") {
+          const types = [
+            ["Rain (in/hr)", PTYPE_STOPS[1]],
+            ["Snow (in/hr)", PTYPE_STOPS[2]],
+            ["Sleet (in/hr)", PTYPE_STOPS[3]],
+            ["Freezing Rain (in/hr)", PTYPE_STOPS[4]],
+            ["Mix (in/hr)", PTYPE_STOPS[5]],
+          ];
+          const gap = 14;
+          const bw = (outW - 28 - gap * 4) / 5;
+          types.forEach(([label, stops], idx) => {
+            const bx = 14 + idx * (bw + gap);
+            ctx.fillStyle = state.dark ? "#f1f5f9" : "#0f172a";
+            ctx.font = "700 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+            ctx.fillText(label, bx, fy + 20);
+            const g = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+            stops.forEach(([t, rgb]) => g.addColorStop(t, `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`));
+            ctx.fillStyle = g;
+            ctx.fillRect(bx, fy + 26, bw, 14);
+            ctx.strokeStyle = "#475569";
+            ctx.strokeRect(bx, fy + 26, bw, 14);
+            ctx.fillStyle = state.dark ? "#cbd5e1" : "#334155";
+            ctx.font = "600 10px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+            RATE_LABELS.forEach((lbl, ti) => {
+              ctx.textAlign = ti === 0 ? "left" : ti === 4 ? "right" : "center";
+              ctx.fillText(lbl, bx + (ti / 4) * bw, fy + 53);
+            });
+            ctx.textAlign = "left";
+          });
+        } else {
+          const isSnow = state.product === "snow";
+          const ramp = isSnow ? SNOW_RAMP : PRECIP_RAMP;
+          const items = isSnow ? ramp : [{ label: "<0.01", rgb: [255, 255, 255] }].concat(ramp);
+          const bx = 14;
+          const bw = Math.min(outW - 28, 760);
+          const sw = bw / items.length;
+          items.forEach((b, i) => {
+            ctx.fillStyle = `rgb(${b.rgb[0]},${b.rgb[1]},${b.rgb[2]})`;
+            ctx.fillRect(bx + i * sw, fy + 16, sw, 18);
+          });
+          ctx.strokeStyle = "#0f172a";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(bx, fy + 16, bw, 18);
+          ctx.fillStyle = state.dark ? "#e2e8f0" : "#0f172a";
+          ctx.font = "600 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+          ctx.textAlign = "center";
+          if (isSnow) {
+            ramp.forEach((b, i) => ctx.fillText(b.label, bx + i * sw + (i === 0 ? 4 : 0), fy + 48));
+          } else {
+            const tickLabels = ["0.01", "0.1", "0.25", "0.5", "1", "1.5", "2", "3", "4", "6", "8", "10", "15", "20", "30", "50"];
+            tickLabels.forEach((lbl, i) => ctx.fillText(lbl, bx + (i + 1) * sw, fy + 48));
+          }
+          ctx.textAlign = "left";
+        }
+
+        ctx.fillStyle = state.dark ? "#94a3b8" : "#64748b";
+        ctx.font = "500 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        ctx.fillText(
+          "aaronperry-dev.github.io/aifs-winterwx-viewer  \u2022  ECMWF Open Data (AIFS Single 0.25\u00b0, CC-BY-4.0)  \u2022  Natural Earth & US Census",
+          14,
+          fy + legendH - 12
+        );
+
+        const a = document.createElement("a");
+        const stepTag = `f${String(stepH).padStart(3, "0")}`;
+        const prodTag = state.product === "ptype" ? "ptype6h" : `${state.product}${state.windowH}h`;
+        a.download = `aifs_${state.cycle.id}_${prodTag}_${stepTag}.png`;
+        a.href = c.toDataURL("image/png");
+        a.click();
+      }
+
+      // =========================================================================
+      // Modal Helpers (Help & Product Info)
+      // =========================================================================
+      function openModal(title, htmlBody) {
+        elModalTitle.textContent = title;
+        elModalBody.innerHTML = htmlBody;
+        elModal.classList.remove("hidden");
+      }
+
+      document.getElementById("btn-modal-close").addEventListener("click", () => elModal.classList.add("hidden"));
+      elModal.addEventListener("click", (e) => {
+        if (e.target === elModal) elModal.classList.add("hidden");
+      });
+
+      document.getElementById("btn-help").addEventListener("click", () => {
+        openModal("AIFS Winter Weather Viewer — Help", `
+          <p>Displays <b>ECMWF AIFS Single (0.25&deg;)</b> 00Z and 12Z runs out to <b>F+240h</b> in 6-hour steps (data schema v5).</p>
+          <ul>
+            <li><b>6-Hour Precip Rate & Ending Type:</b> Modified Bourgouin (<code>ME_Tw</code> / <code>RE_Tw</code>) classification for Rain, Snow, Sleet, and Freezing Rain in <b>in/hr</b> (converted from 0.1–40 mm/hr). Inline pills and <b>Layers</b> toggle <b>MSLP (4 hPa)</b>, <b>H / L</b> centers, and <b>1000–500 hPa Thickness</b> (6 dam interval; <b>540 dam</b> solid bold purple, dashed blue &lt; 540, dashed red &gt; 540).</li>
+            <li><b>Total Accumulated Snowfall:</b> Rolling <b>6-, 12-, 24-hour</b>, or <b>Cumulative (run total)</b> snowfall (inches, 0.1–36+) using native AIFS <code>sf</code> (or <code>tp</code> fallback) with continuous DGZ / ice-RH / omega / surface wet-bulb SLR (4:1–25:1) and zoom-dependent <b>Station Values</b>.</li>
+            <li><b>Total Accumulated Precipitation:</b> Rolling <b>6-, 12-, 24-hour</b>, or <b>Cumulative (run total)</b> liquid-equivalent totals (inches, 0.01–50) with zoom-dependent <b>Station Values</b>.</li>
+          </ul>
+          <p><b>Layers &amp; Display:</b> High-resolution <b>10m</b> Natural Earth and US Census boundaries (automatic <b>50m</b> fallback; US Counties drawn at zoom &ge; 5), <b>Smooth (Bilinear)</b> vs. <b>Grid Cells (Nearest)</b> rendering, overlay opacity (25–100%), Eastern/UTC timestamps, Dark/Light theme, and <b>PNG</b> export.</p>
+          <p><b>Shortcuts:</b> <code>Space</code> play/pause, <code>&larr;</code> / <code>&rarr;</code> step 6 hours, <code>Esc</code> close modal, <code>US</code> / <code>NE</code> quick region presets.</p>
+        `);
+      });
+
+      document.getElementById("btn-info").addEventListener("click", () => {
+        const c = state.cycle;
+        const frHdr = state.currentFrame && state.currentFrame.header;
+        const cm = (frHdr && frHdr.snow_method) || (c && c.snow_method) || "";
+        const pm = (frHdr && frHdr.ptype_method) || (c && c.ptype_method) || "";
+        const schemaVer = c && c.schema_version ? `v${c.schema_version}` : "unknown";
+
+        const modern=c&&c.schema_version>=7&&c.source_channel!=="synthetic-demo";
+        const snowSrc=modern ? (
+          cm.startsWith("aifs_sf_") ? "Native AIFS snowfall water equivalent multiplied by the mean endpoint DGZ-based SLR; no additional sleet suppression." :
+          "Total precipitation multiplied by a heuristic average endpoint snow share derived from occurrence scores, then mean endpoint DGZ-based SLR. Occurrence probabilities are not physical snowfall fractions."
+        ) : "Legacy snowfall diagnosis. This cycle has not yet been regenerated with the current algorithm.";
+        const ptypeSummary = modern ?
+          "Birk et al. (2021) modified Bourgouin probability equations with terrain-aware, pressure-dependent wet-bulb profiles and an ice-generation-layer check. Rain/snow/sleet/freezing-rain scores are conditional occurrences, not ensemble probabilities or fractions." :
+          "Legacy deterministic wet-bulb Bourgouin-style algorithm. This cycle has not yet been regenerated.";
+        const levelBits = modern ? ["model surface geopotential/pressure","2m T/Td","1000–200 hPa T/q/z (above ground)"] : ["legacy pressure-level profile"];
+
+        const winCount = state.activeWindowSteps.length;
+        const winActualH = winCount * 6;
+        const isTotal = state.windowH === "total";
+        const winTitle = isTotal ? `Cumulative (0&ndash;${winActualH}h)` : `${state.windowH}-Hour Total`;
+        const winDesc = isTotal
+          ? `Running cumulative sum of <b>${winCount}</b> six-hourly steps (F+006 through F+${String(winActualH).padStart(3, "0")}h).`
+          : `Rolling sum of <b>${winCount}</b> six-hourly steps ending at the selected valid time${winActualH < state.windowH ? ` (partial ${winActualH}h window from F+000)` : ""}.`;
+
+        if (state.product === "ptype") {
+          openModal("6-Hour Precip Rate & Ending Type", `
+            <p>Each frame averages the prior 6-hour liquid accumulation (<code>tp</code>) into <b>in/hr</b> (dry/trace mask &lt; 0.6 mm/6h) and classifies the dominant phase:</p>
+            <p><b>Algorithm:</b> ${ptypeSummary}</p>
+            <p><b>Time semantics:</b> Precipitation rate is the prior six-hour accumulation divided by six. The primary phase is diagnosed at the ending hour. Mix indicates a secondary occurrence score of at least 25%, a confident endpoint change, or a native snowfall/total liquid-equivalent fraction of 15–85%. It does not necessarily mean simultaneous precipitation types.</p>
+            <p><b>Levels used (${schemaVer}):</b> ${levelBits.join(", ")}. Pressure-level resolution limits warm-nose and cloud-layer detection. Hover provides conditional scores and lowest wet-bulb zero crossing when available.</p>
+            <p><b>1000–500 hPa Thickness:</b> Drawn from smoothed <code>thickness_dam</code> at <b>6 dam</b> intervals (468–600 dam): <b>540 dam</b> solid bold purple, dashed blue below 540, dashed red above 540. Toggle via the <b>540 / dam</b> pill or <b>Layers</b>.</p>
+            <p><b>MSLP &amp; H / L Centers:</b> Drawn from smoothed 0.25&deg; sea-level pressure at <b>4 hPa</b> intervals. Toggle independently via the inline <b>MSLP</b> / <b>H / L</b> pills or <b>Layers</b>.</p>
+          `);
+        } else if (state.product === "snow") {
+          openModal(`${winTitle} Accumulated Snowfall`, `
+            <p>${winDesc} Displayed in inches (0.1–36+ ramp).</p>
+            <p><b>Method (${cm || "unknown"}, schema ${schemaVer}):</b> ${snowSrc}</p>
+            <p><b>DGZ Profile:</b> Interpolated in ln(<i>p</i>) across 22 levels from <b>412.5 to 937.5 hPa</b> (25 hPa spacing), combining base column-temperature SLR (5:1–10:1), quadratic DGZ boost (<code>1.4&middot;n_eff + 0.32&middot;n_eff&sup2;</code>), low-level compaction (1.0 to 0.75), and smooth surface <code>Tw</code> cap (25:1 at &le;&minus;3&deg;C down to 4:1 at &ge;+3&deg;C).</p>
+            <p><b>Station Values:</b> Toggleable zoom-tiered point labels drawn for values &ge; 0.1 in (0.1 in precision).</p>
+          `);
+        } else {
+          openModal(`${winTitle} Accumulated Precipitation`, `
+            <p>${winDesc} Liquid-equivalent total precipitation (<code>tp</code>) in inches (0.01–50 ramp; schema ${schemaVer}).</p>
+            <p><b>Station Values:</b> Toggleable zoom-tiered point labels drawn for values &ge; 0.05 in (0.01 in precision).</p>
+          `);
+        }
+      });
+
+      // Close popover menus when clicking outside
+      document.addEventListener("click", (e) => {
+        ["layers-menu", "display-menu"].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el.open && !el.contains(e.target)) el.open = false;
+        });
+      });
+
+      // =========================================================================
+      // Controls & Playback Wiring
+      // =========================================================================
+      function stopPlay() {
+        state.playing = false;
+        elPlayBtn.innerHTML = "&#9654;";
+        if (state.playTimer) {
+          clearInterval(state.playTimer);
+          state.playTimer = null;
+        }
+      }
+
+      function togglePlay() {
+        if (state.playing) {
+          stopPlay();
+          return;
+        }
+        state.playing = true;
+        elPlayBtn.innerHTML = "&#10074;&#10074;";
+        state.playTimer = setInterval(() => {
+          if (!state.cycle || state.loading) return;
+          selectStep((state.stepIdx + 1) % state.cycle.steps.length);
+        }, 420);
+      }
+
+      elCycle.addEventListener("change", () => {
+        stopPlay();
+        selectCycle(elCycle.value);
+      });
+
+      elProduct.addEventListener("change", () => {
+        state.product = elProduct.value;
+        syncWindowControl();
+        syncSynopticToggleUI();
+        selectStep(state.stepIdx);
+      });
+
+      elWindow.addEventListener("change", () => {
+        if (state.product === "ptype") return;
+        state.windowH = elWindow.value === "total" ? "total" : parseInt(elWindow.value, 10);
+        if (state.cycle) {
+          if (state.windowH === "total") {
+            selectStep(state.stepIdx);
+          } else {
+            const minIdx = Math.max(0, state.windowH / 6 - 1);
+            selectStep(Math.max(state.stepIdx, minIdx));
+          }
+        }
+      });
+
+      elToggleMslp.addEventListener("change", () => setMslpToggle(elToggleMslp.checked));
+      elToggleHL.addEventListener("change", () => setHlToggle(elToggleHL.checked));
+      elPillMslp.addEventListener("click", () => setMslpToggle(!state.mslpByProduct[state.product]));
+      elPillHL.addEventListener("click", () => setHlToggle(!state.hlByProduct[state.product]));
+      elToggleThickness.addEventListener("change", () => setThicknessToggle(elToggleThickness.checked));
+      elPillThickness.addEventListener("click", () => setThicknessToggle(!state.thicknessByProduct[state.product]));
+      if (elToggleTw2m) elToggleTw2m.addEventListener("change", () => setTw2mToggle(elToggleTw2m.checked));
+      if (elToggleTwAloft) elToggleTwAloft.addEventListener("change", () => setTwAloftToggle(elToggleTwAloft.checked));
+      if (elPillTw2m) elPillTw2m.addEventListener("click", () => setTw2mToggle(!state.tw2mByProduct[state.product]));
+      if (elPillTwAloft) elPillTwAloft.addEventListener("click", () => setTwAloftToggle(!state.twAloftByProduct[state.product]));
+
+      elOpacity.addEventListener("input", () => {
+        state.opacity = parseFloat(elOpacity.value);
+        elOpacityPct.textContent = `${Math.round(state.opacity * 100)}%`;
+        gridLayer.redraw();
+      });
+
+      elRenderMode.addEventListener("change", () => {
+        state.renderMode = elRenderMode.value;
+        gridLayer.redraw();
+      });
+
+      elTzMode.addEventListener("change", () => {
+        state.tz = elTzMode.value;
+        if (state.currentFrame && state.cycle) {
+          elTimeReadout.textContent = formatValidTime(
+            state.currentFrame.header.valid_time_utc,
+            state.currentFrame.header.step_h
+          );
+        }
+      });
+
+      elThemeBtn.addEventListener("click", () => {
+        state.dark = !state.dark;
+        document.body.classList.toggle("theme-dark", state.dark);
+        elThemeBtn.textContent = state.dark ? "Light" : "Dark";
+        applyBoundaryTheme();
+      });
+
+      document.getElementById("btn-png").addEventListener("click", exportPng);
+      document.getElementById("btn-view-us").addEventListener("click", fitConus);
+      document.getElementById("btn-view-ne").addEventListener("click", fitNortheast);
+
+      elSlider.addEventListener("input", () => {
+        stopPlay();
+        selectStep(parseInt(elSlider.value, 10));
+      });
+
+      document.getElementById("btn-prev").addEventListener("click", () => {
+        stopPlay();
+        selectStep(state.stepIdx - 1);
+      });
+      document.getElementById("btn-next").addEventListener("click", () => {
+        stopPlay();
+        selectStep(state.stepIdx + 1);
+      });
+      elPlayBtn.addEventListener("click", togglePlay);
+
+      document.addEventListener("keydown", (e) => {
+        if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+        if (e.code === "Escape") {
+          elModal.classList.add("hidden");
+        } else if (e.code === "Space") {
+          e.preventDefault();
+          togglePlay();
+        } else if (e.code === "ArrowRight") {
+          stopPlay();
+          selectStep(state.stepIdx + 1);
+        } else if (e.code === "ArrowLeft") {
+          stopPlay();
+          selectStep(state.stepIdx - 1);
+        }
+      });
+
+      // =========================================================================
+      // Boot
+      // =========================================================================
+      async function init() {
+        syncWindowControl();
+        syncSynopticToggleUI();
+        renderLegend();
+        loadBoundaries();
+
+        try {
+          const resp = await fetch("data/manifest.json", { cache: "no-store" });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const manifest = await resp.json();
+          state.manifest = manifest;
+
+          if (!manifest.cycles || manifest.cycles.length === 0) {
+            elRunMeta.textContent = "Awaiting first forecast fetch";
+            showBanner(
+              "No forecast cycles found yet in data/manifest.json. Run the GitHub Actions workflow (or execute `python scripts/generate_demo_data.py` locally to preview)."
+            );
+            return;
+          }
+
+          elCycle.innerHTML = "";
+          manifest.cycles.forEach((c) => {
+            const opt = document.createElement("option");
+            opt.value = c.id;
+            opt.textContent = `${c.cycle} \u2014 ${c.init_time_utc.slice(0, 10)}`;
+            elCycle.appendChild(opt);
+          });
+
+          selectCycle(manifest.cycles[0].id);
+        } catch (err) {
+          elRunMeta.textContent = "Offline / manifest error";
+          showBanner(`Could not load data/manifest.json (${err.message}). Serve via HTTP (e.g., python -m http.server -d docs 8000).`);
+        }
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
