@@ -16,6 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check complete v7 source checkout
+        run: |
+          test -f scripts/verify_source.py || { echo "::error::Missing scripts/verify_source.py; upload the complete repair ZIP preserving directories and hidden files."; exit 1; }
+          python3 scripts/verify_source.py
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -35,19 +39,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check complete v7 source checkout
+        run: |
+          test -f scripts/verify_source.py || { echo "::error::Missing scripts/verify_source.py; upload the complete repair ZIP preserving directories and hidden files."; exit 1; }
+          python3 scripts/verify_source.py
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # Use synthetic legacy-compatible fixtures if the bundled seed has been
-      # removed from source; the v7 actual ECMWF fixture is always in tests.
+      # Fixed fixtures are checked in; no dependency on operational forecast state.
       - name: Install browser test dependencies
         run: |
-          python -m pip install playwright==1.62.0 -r requirements.txt
+          python -m pip install playwright==1.62.0
           python -m playwright install --with-deps chromium
-      - name: Prepare test data if no repository seed
-        run: |
-          if [ ! -f docs/data/manifest.json ]; then
-            python scripts/generate_demo_data.py --docs-dir /tmp/aifs-ci-demo
-            cp -r /tmp/aifs-ci-demo/data docs/data
-          fi
       - run: python tests/browser_smoke.py

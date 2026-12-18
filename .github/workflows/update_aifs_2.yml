@@ -11,20 +11,6 @@ on:
       - "requirements.txt"
       - ".github/workflows/update_aifs_2.yml"
   workflow_dispatch:
-    inputs:
-      cycle:
-        description: "Run cycle to fetch"
-        type: choice
-        options: [auto, "00", "12"]
-        default: auto
-      date:
-        description: "UTC date YYYY-MM-DD (requires explicit cycle)"
-        type: string
-        default: ""
-      force:
-        description: "Regenerate the selected cycle even if current"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -45,6 +31,10 @@ jobs:
       fetch_ok: ${{ steps.fetch.outcome }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check complete v7 source checkout
+        run: |
+          test -f scripts/verify_source.py || { echo "::error::Missing scripts/verify_source.py; upload the complete repair ZIP preserving directories and hidden files."; exit 1; }
+          python3 scripts/verify_source.py
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -67,22 +57,30 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          seed_init="$(python scripts/fetch_aifs_pipeline_2.py --cached-init)"
           list="$(gh api --method GET "repos/$GH_REPO/actions/artifacts" -f name=forecast-state -f per_page=50)"
-          mapfile -t runs < <(jq -r '.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main") | .workflow_run.id' <<< "$list")
+          mapfile -t runs < <(jq -r '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main")] | sort_by(.created_at) | reverse | .[].workflow_run.id' <<< "$list")
           for run in "${runs[@]}"; do
             root="$(mktemp -d)"
             mkdir -p "$root/data"
-            if gh run download "$run" -n forecast-state -D "$root/data" &&
-              python scripts/validate_data.py --docs-dir "$root" --allow-legacy; then
-              rm -rf docs/data
-              mv "$root/data" docs/data
-              rm -rf "$root"
-              echo "restored=true" >> "$GITHUB_OUTPUT"
-              exit 0
+            if gh run download "$run" -n forecast-state -D "$root/data"; then
+              artifact_init="$(python scripts/fetch_aifs_pipeline_2.py --docs-dir "$root" --cached-init)"
+              if [ -n "$artifact_init" ]; then
+                if [[ -n "$seed_init" && "$seed_init" > "$artifact_init" ]]; then
+                  echo "Local seed is newer ($seed_init); retaining it instead of older artifact ($artifact_init)."
+                  rm -rf "$root"
+                  break
+                fi
+                rm -rf docs/data
+                mv "$root/data" docs/data
+                rm -rf "$root"
+                echo "restored=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
             fi
             rm -rf "$root"
           done
-          echo "No usable prior workflow artifact; using bundled legacy seed if present."
+          echo "No newer or equally recent usable prior artifact; using local seed if present."
           echo "restored=false" >> "$GITHUB_OUTPUT"
       - name: Record pre-fetch manifest
         id: before
@@ -92,23 +90,12 @@ jobs:
           else
             echo "hash=none" >> "$GITHUB_OUTPUT"
           fi
-      - name: Fetch AIFS and refresh retained stale cycles
+      - name: Fetch only the newest uncached AIFS cycle
         id: fetch
         continue-on-error: true
-        env:
-          INPUT_CYCLE: ${{ inputs.cycle }}
-          INPUT_DATE: ${{ inputs.date }}
-          INPUT_FORCE: ${{ inputs.force }}
-        run: |
-          set -euo pipefail
-          ARGS=(--min-interval 0.35 --keep-per-cycle 1)
-          if [ -n "$INPUT_CYCLE" ]; then ARGS+=(--cycle "$INPUT_CYCLE"); fi
-          if [ -n "$INPUT_DATE" ]; then ARGS+=(--date "$INPUT_DATE"); fi
-          if [ "$INPUT_FORCE" = "true" ]; then ARGS+=(--force); fi
-          if [ -z "$INPUT_CYCLE" ] || [ "$INPUT_CYCLE" = "auto" ]; then ARGS+=(--refresh-retained); fi
-          python scripts/fetch_aifs_pipeline_2.py "${ARGS[@]}"
-      - name: Validate all published archives
-        run: python scripts/validate_data.py --allow-legacy
+        run: python scripts/fetch_aifs_pipeline_2.py --min-interval 0.35
+      - name: Validate the single published cycle
+        run: python scripts/validate_data.py --allow-legacy --latest-only
       - name: Decide whether to deploy
         id: decision
         env:
