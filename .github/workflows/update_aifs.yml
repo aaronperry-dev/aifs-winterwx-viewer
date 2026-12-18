@@ -95,6 +95,7 @@ jobs:
           BRANCH="${GITHUB_REF_NAME:-main}"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
+          rm -f .github/workflows/test docs/test docs/data/test scripts/test .github/workflows/update_map.yml
           git add -A docs/data/
           if git diff --staged --quiet; then
             echo "No new cycle data to commit."
