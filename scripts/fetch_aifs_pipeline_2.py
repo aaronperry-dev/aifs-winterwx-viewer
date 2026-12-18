@@ -127,6 +127,7 @@ PTYPE_RAIN = 1
 PTYPE_SNOW = 2
 PTYPE_SLEET = 3
 PTYPE_FRZR = 4
+PTYPE_MIX = 5
 
 WET_6H_THRESHOLD_MM = 0.6
 
@@ -584,7 +585,7 @@ def classify_birk_bourgouin_6h(
     t_levels_c: List[Tuple[float, np.ndarray]],
     z_levels_m: Dict[float, np.ndarray],
     rh_levels_pct: Dict[float, np.ndarray],
-) -> Tuple[np.ndarray, np.ndarray, str]:
+) -> Tuple[np.ndarray, np.ndarray, str, np.ndarray, np.ndarray]:
     """Classify 6-hour precip type (0..4) and transition flag (ptype_mix)
     using Birk et al. (2021)-style wet-bulb Bourgouin energy integration
     (ME_Tw / RE_Tw) across available lower/mid-tropospheric levels.
@@ -593,13 +594,21 @@ def classify_birk_bourgouin_6h(
     mix_flag = np.zeros(tp_6h_mm.shape, dtype=np.uint8)
 
     wet = tp_6h_mm >= WET_6H_THRESHOLD_MM
-    if not np.any(wet):
-        return ptype, mix_flag, "birk_bourgouin_tw"
-
     if d2m_c is not None:
         sfc_tw_c = wet_bulb_from_t_td_c(t2m_c, d2m_c)
     else:
         sfc_tw_c = t2m_c - 1.5
+
+    if not np.any(wet):
+        levels_sorted = sorted(t_levels_c, key=lambda item: item[0], reverse=True)
+        tw_aloft_list = []
+        for p_hpa, t_arr in levels_sorted:
+            if p_hpa in rh_levels_pct:
+                tw_aloft_list.append(wet_bulb_from_t_rh_c(t_arr, rh_levels_pct[p_hpa]))
+            else:
+                tw_aloft_list.append(t_arr - 1.0)
+        tw_aloft_max_c = np.max(np.stack(tw_aloft_list, axis=0), axis=0) if tw_aloft_list else (t2m_c - 1.5)
+        return ptype, mix_flag, "birk_bourgouin_tw", sfc_tw_c, tw_aloft_max_c
 
     levels_sorted = sorted(t_levels_c, key=lambda item: item[0], reverse=True)
     thickness_total = np.maximum(z500_m - z1000_m, 4500.0)
@@ -682,7 +691,8 @@ def classify_birk_bourgouin_6h(
         | ((t2m_c > 0.5) & (t2m_c <= 2.2) & (ptype == PTYPE_SNOW))
     )
     mix_flag[near_mix] = 1
-    return ptype, mix_flag, mode
+    tw_aloft_max_c = np.max(tw_arr_3d[1:], axis=0) if tw_arr_3d.shape[0] > 1 else sfc_tw_c
+    return ptype, mix_flag, mode, sfc_tw_c, tw_aloft_max_c
 
 
 def write_step_bin_zip(zip_path: Path, header: dict, arrays: Dict[str, np.ndarray]) -> int:
@@ -895,7 +905,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
         if len(w_pl_pas) >= 3:
             has_w_aloft = True
 
-        ptype, ptype_mix, ptype_mode_last = classify_birk_bourgouin_6h(
+        ptype, ptype_mix, ptype_mode_last, tw2m_c, tw_aloft_max_c = classify_birk_bourgouin_6h(
             tp_6h_mm=tp_6h_mm,
             t2m_c=t2m_c,
             d2m_c=d2m_c,
@@ -977,6 +987,8 @@ def run_pipeline(args: argparse.Namespace) -> None:
             "precip_6h_in": np.round(precip_6h_in, 3).astype("<f4"),
             "snow_6h_in": np.round(snow_6h_in, 2).astype("<f4"),
             "t2m_c": np.round(t2m_c, 1).astype("<f4"),
+            "tw2m_c": np.round(tw2m_c, 1).astype("<f4"),
+            "tw_aloft_max_c": np.round(tw_aloft_max_c, 1).astype("<f4"),
             "thickness_dam": np.round(thickness_dam, 1).astype("<f4"),
             "ptype": ptype.astype(np.uint8),
             "ptype_mix": ptype_mix.astype(np.uint8),
@@ -1013,7 +1025,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
                         "flag" if k == "ptype_mix"
                         else ("code" if k == "ptype"
                               else ("dam" if k == "thickness_dam"
-                                    else ("degC" if k == "t2m_c"
+                                    else ("degC" if k in ("t2m_c", "tw2m_c", "tw_aloft_max_c")
                                           else ("hPa" if k == "msl_hpa" else "in"))))
                     ),
                 }
@@ -1034,8 +1046,9 @@ def run_pipeline(args: argparse.Namespace) -> None:
         "model": "aifs-single",
         "resolution": "0.25deg",
         "source_channel": channel,
-        "schema_version": 5,
+        "schema_version": 6,
         "has_thickness_dam": True,
+        "has_tw_contours": True,
         "has_msl": bool(has_msl),
         "has_native_sf": bool(has_native_sf),
         "has_d2m": bool(has_d2m),
