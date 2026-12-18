@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AIFS Winter Weather Viewer</title>
-  <meta name="description" content="Interactive 00Z/12Z ECMWF AIFS Single 0.25° winter weather viewer: 6-hour averaged precip type with MSLP and H/L centers, plus 6/12/24-hour snowfall and precipitation totals." />
+  <meta name="description" content="Interactive 00Z/12Z ECMWF AIFS Single 0.25° winter weather viewer: Birk-Bourgouin 6-hour averaged precip type with MSLP, H/L centers, and 1000-500 hPa thickness (540 dam), plus 6/12/24-hour and cumulative snowfall (DGZ/omega/Tw SLR) and precipitation totals with station values." />
   <link rel="canonical" href="https://aaronperry-dev.github.io/aifs-winterwx-viewer/" />
   <meta property="og:title" content="AIFS Winter Weather Viewer" />
-  <meta property="og:description" content="Interactive 00Z/12Z ECMWF AIFS 240-hour precip type, MSLP, snowfall, and precipitation viewer." />
+  <meta property="og:description" content="Interactive 00Z/12Z ECMWF AIFS 240-hour precip type (Birk-Bourgouin), MSLP, 1000-500 hPa thickness, DGZ-SLR snowfall, and precipitation viewer." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://aaronperry-dev.github.io/aifs-winterwx-viewer/" />
   <link
@@ -2689,7 +2689,7 @@
           elLegendTitle.textContent = "6-Hour Averaged Precip Type & Rate";
           const hasThickness = !!(state.currentFrame && state.currentFrame.arrays.thickness_dam);
           const mslpTag = state.mslpByProduct.ptype ? " \u00b7 MSLP (4 hPa)" : "";
-          const thicknessTag = (state.thicknessByProduct.ptype && hasThickness) ? " \u00b7 1000\u2013500 dam (6 dam)" : "";
+          const thicknessTag = (state.thicknessByProduct.ptype && hasThickness) ? " \u00b7 1000\u2013500 dam (6 dam, 540 bold)" : "";
           elLegendSub.textContent = `in/hr (6h avg) \u00b7 max: ${state.activeMax.toFixed(2)} in/hr${mslpTag}${thicknessTag}`;
 
           elLegendBody.innerHTML = `<div class="ptype-grid">
@@ -2706,8 +2706,10 @@
               </div>
             `).join("")}
           </div>`;
+          const pm = (state.currentFrame && state.currentFrame.header.ptype_method) || (state.cycle && state.cycle.ptype_method) || "";
+          const ptypeLbl = pm.startsWith("birk_bourgouin_tw") ? "Birk\u2013Bourgouin Tw" : "Precip type";
           elLegendFoot.textContent =
-            "Rates converted from 0.1–40 mm/hr to imperial (in/hr). ECMWF AIFS Single 0.25\u00b0 (CC-BY-4.0) \u00b7 Natural Earth, US Census";
+            `${ptypeLbl} \u00b7 Rates 0.1\u201340 mm/hr -> in/hr. ECMWF AIFS Single 0.25\u00b0 (CC-BY-4.0) \u00b7 Natural Earth (10m/50m), US Census`;
           return;
         }
 
@@ -2722,23 +2724,29 @@
           elLegendSub.textContent = `Inches \u00b7 highest in the domain: ${state.activeMax.toFixed(1)} in${partial}`;
           const swatches = SNOW_RAMP.map((b) => `<span style="background:rgb(${b.rgb[0]},${b.rgb[1]},${b.rgb[2]})"></span>`).join("");
           const ticks = SNOW_RAMP.map((b) => `<span>${b.label}</span>`).join("");
-          const sm = (state.currentFrame && state.currentFrame.header.snow_method) || "";
+          const sm = (state.currentFrame && state.currentFrame.header.snow_method) || (state.cycle && state.cycle.snow_method) || "";
           const methodTxt =
             sm === "aifs_sf_dgz_tw_omega"
-              ? "AIFS sf \u00d7 DGZ/\u03c9/Tw SLR"
+              ? "AIFS sf \u00d7 DGZ/RH_i/\u03c9/Tw SLR (4:1\u201325:1)"
               : sm === "aifs_sf_dgz_tw_no_omega"
-                ? "AIFS sf \u00d7 DGZ/Tw SLR (no \u03c9)"
-                : sm === "aifs_sf_slr"
-                  ? "AIFS native sf \u00d7 variable SLR"
-                  : sm.startsWith("thermal_ptype_dgz_")
-                    ? "4-class p-type SWE \u00d7 DGZ SLR"
-                    : "4-class p-type SWE \u00d7 variable SLR (sleet 25%)";
+                ? "AIFS sf \u00d7 DGZ/RH_i/Tw SLR (no \u03c9, 4:1\u201325:1)"
+                : sm === "aifs_sf_t2m_fallback"
+                  ? "AIFS sf \u00d7 T2m SLR fallback (6:1\u201320:1)"
+                  : sm === "aifs_sf_slr"
+                    ? "AIFS native sf \u00d7 T2m SLR (6:1\u201320:1)"
+                    : sm === "thermal_ptype_dgz_tw_omega"
+                      ? "Birk\u2013Bourgouin tp \u00d7 DGZ/RH_i/\u03c9/Tw SLR (4:1\u201325:1)"
+                      : sm === "thermal_ptype_dgz_tw_no_omega"
+                        ? "Birk\u2013Bourgouin tp \u00d7 DGZ/RH_i/Tw SLR (no \u03c9, 4:1\u201325:1)"
+                        : sm === "thermal_ptype_t2m_fallback"
+                          ? "Birk\u2013Bourgouin tp \u00d7 T2m SLR fallback (6:1\u201320:1)"
+                          : "4-class p-type SWE \u00d7 variable SLR (legacy)";
           elLegendBody.innerHTML = `<div class="cbar-wrap">
             <div class="cbar-strip">${swatches}</div>
             <div class="cbar-ticks edge-left">${ticks}</div>
           </div>`;
           elLegendFoot.textContent =
-            `Snowfall: ${methodTxt}. ECMWF AIFS Single 0.25\u00b0 (CC-BY-4.0) \u00b7 Natural Earth, US Census`;
+            `Snowfall: ${methodTxt}. ECMWF AIFS Single 0.25\u00b0 (CC-BY-4.0) \u00b7 Natural Earth (10m/50m), US Census`;
         } else {
           elLegendTitle.textContent = `${winLabel} Accumulated Precipitation`;
           elLegendSub.textContent = `Inches (liquid eq.) \u00b7 highest in the domain: ${state.activeMax.toFixed(2)} in${partial}`;
@@ -2752,7 +2760,7 @@
             <div class="cbar-ticks" style="justify-content:space-between;padding-left:3.5%">${ticks}</div>
           </div>`;
           elLegendFoot.textContent =
-            "Liquid equivalent precipitation (in). ECMWF AIFS Single 0.25\u00b0 (CC-BY-4.0) \u00b7 Natural Earth, US Census";
+            "Liquid equivalent precipitation (in). ECMWF AIFS Single 0.25\u00b0 (CC-BY-4.0) \u00b7 Natural Earth (10m/50m), US Census";
         }
       }
 
@@ -3171,47 +3179,84 @@
 
       document.getElementById("btn-help").addEventListener("click", () => {
         openModal("AIFS Winter Weather Viewer — Help", `
-          <p>Displays <b>ECMWF AIFS Single (0.25&deg;)</b> 00Z and 12Z cycles out to <b>F+240h</b> in 6-hour increments.</p>
+          <p>Displays <b>ECMWF AIFS Single (0.25&deg;)</b> 00Z and 12Z runs out to <b>F+240h</b> in 6-hour steps (data schema v5).</p>
           <ul>
-            <li><b>6-Hour Averaged Precip Type:</b> Shows Rain, Snow, Sleet, and Freezing Rain rates in imperial <b>in/hr</b> (converted from 0.1–40 mm/hr) with quick toggles for <b>MSLP (4 hPa)</b> contours and <b>H / L</b> centers.</li>
-            <li><b>Total Accumulated Snowfall:</b> Rolling 6-, 12-, or 24-hour snowfall totals (inches, 0.1–36+).</li>
-            <li><b>Total Accumulated Precipitation:</b> Rolling 6-, 12-, or 24-hour liquid equivalent totals (inches, 0.01–50).</li>
+            <li><b>6-Hour Averaged Precip Type:</b> Birk et al. (2021)-style wet-bulb Bourgouin (<code>ME_Tw</code> / <code>RE_Tw</code>) classification for Rain, Snow, Sleet, and Freezing Rain in <b>in/hr</b> (converted from 0.1–40 mm/hr). Inline pills and <b>Layers</b> toggle <b>MSLP (4 hPa)</b>, <b>H / L</b> centers, and <b>1000–500 hPa Thickness</b> (6 dam interval; <b>540 dam</b> solid bold purple, dashed blue &lt; 540, dashed red &gt; 540).</li>
+            <li><b>Total Accumulated Snowfall:</b> Rolling <b>6-, 12-, 24-hour</b>, or <b>Cumulative (run total)</b> snowfall (inches, 0.1–36+) using native AIFS <code>sf</code> (or <code>tp</code> fallback) with continuous DGZ / ice-RH / omega / surface wet-bulb SLR (4:1–25:1) and zoom-dependent <b>Station Values</b>.</li>
+            <li><b>Total Accumulated Precipitation:</b> Rolling <b>6-, 12-, 24-hour</b>, or <b>Cumulative (run total)</b> liquid-equivalent totals (inches, 0.01–50) with zoom-dependent <b>Station Values</b>.</li>
           </ul>
-          <p><b>Shortcuts:</b> <code>Space</code> to play/pause, <code>&larr;</code> / <code>&rarr;</code> to step 6 hours, <code>US</code> / <code>NE</code> buttons for quick region zoom.</p>
+          <p><b>Layers &amp; Display:</b> High-resolution <b>10m</b> Natural Earth and US Census boundaries (automatic <b>50m</b> fallback; US Counties drawn at zoom &ge; 5), <b>Smooth (Bilinear)</b> vs. <b>Grid Cells (Nearest)</b> rendering, overlay opacity (25–100%), Eastern/UTC timestamps, Dark/Light theme, and <b>PNG</b> export.</p>
+          <p><b>Shortcuts:</b> <code>Space</code> play/pause, <code>&larr;</code> / <code>&rarr;</code> step 6 hours, <code>Esc</code> close modal, <code>US</code> / <code>NE</code> quick region presets.</p>
         `);
       });
 
       document.getElementById("btn-info").addEventListener("click", () => {
         const c = state.cycle;
-        const cm = (c && c.snow_method) || "";
+        const frHdr = state.currentFrame && state.currentFrame.header;
+        const cm = (frHdr && frHdr.snow_method) || (c && c.snow_method) || "";
+        const pm = (frHdr && frHdr.ptype_method) || (c && c.ptype_method) || "";
+        const schemaVer = c && c.schema_version ? `v${c.schema_version}` : "unknown";
+
         const snowSrc =
           cm === "aifs_sf_dgz_tw_omega"
-            ? "ECMWF AIFS native snowfall water equivalent (<code>sf</code>) multiplied by a continuous DGZ (&minus;13 to &minus;17&deg;C), ice-relative humidity (from <code>q</code>), upward omega (<code>w</code>), and surface wet-bulb SLR (4:1 to 25:1) with sleet-transition damping."
+            ? "ECMWF AIFS native snowfall water equivalent (<code>sf</code>) multiplied by a continuous DGZ (&minus;17&deg;C to &minus;13&deg;C full weight, tapering to &minus;19&deg;C and &minus;11&deg;C), ice-relative humidity (<code>RH_i</code> from <code>q</code>, 80–95%), upward omega lift (<code>w</code>, 925–400 hPa), and surface wet-bulb (<code>Tw</code>) compaction and cap (<b>4:1 to 25:1</b>). Sleet-only endpoint damping applies (0.5 both endpoints, 0.85 one endpoint)."
             : cm === "aifs_sf_dgz_tw_no_omega"
-              ? "ECMWF AIFS native snowfall water equivalent (<code>sf</code>) multiplied by a continuous DGZ (&minus;13 to &minus;17&deg;C), ice-relative humidity (from <code>q</code>), and surface wet-bulb SLR (no omega available)."
-              : cm === "aifs_sf_slr"
-                ? "ECMWF AIFS native snowfall water equivalent (<code>sf</code>) multiplied by a 2m-temperature variable Snow-to-Liquid Ratio (6:1 to 20:1)."
-                : cm.startsWith("thermal_ptype_dgz_")
-                  ? "Birk–Bourgouin precip-type snow liquid equivalent (endpoint-weighted during transitions) multiplied by a continuous DGZ, ice-relative humidity, and surface wet-bulb SLR (4:1 to 25:1)."
-                  : "Thermal/thickness precip-type snow liquid equivalent (100% Snow + 25% Sleet) multiplied by a 2m-temperature variable Snow-to-Liquid Ratio (6:1 to 20:1).";
-        const ptLevels = c && (c.has_t925 || c.has_t700)
-          ? `Uses 2m temp/dewpoint, ${c.has_t925 ? "925 hPa temp, " : ""}850 hPa temp, ${c.has_t700 ? "700 hPa temp, " : ""}${c.has_q_aloft ? "specific-humidity-derived wet-bulb aloft, " : ""}and 1000–500 hPa thickness for warm-nose sleet vs. freezing rain discrimination.`
-          : "Uses 2m temp, 850 hPa temp, and 1000–500 hPa thickness (925/700 hPa probed automatically when published).";
+              ? "ECMWF AIFS native snowfall water equivalent (<code>sf</code>) multiplied by a continuous DGZ (&minus;17&deg;C to &minus;13&deg;C), ice-relative humidity (<code>RH_i</code> from <code>q</code>), and surface wet-bulb (<code>Tw</code>) compaction/cap SLR (<b>4:1 to 25:1</b>; omega unavailable so <code>n_eff</code> is scaled by 0.7 and capped at 4.0). Sleet-only endpoint damping applies (0.5 both, 0.85 one)."
+              : cm === "aifs_sf_t2m_fallback"
+                ? "ECMWF AIFS native snowfall water equivalent (<code>sf</code>) multiplied by the 2m-temperature SLR fallback (<b>6:1</b> at +2&deg;C to <b>20:1</b> at &minus;18&deg;C) with sleet-only endpoint damping."
+                : cm === "aifs_sf_slr"
+                  ? "Legacy schema ECMWF AIFS native snowfall water equivalent (<code>sf</code>) multiplied by a 2m-temperature SLR (<b>6:1 to 20:1</b>)."
+                  : cm === "thermal_ptype_dgz_tw_omega"
+                    ? "Birk&ndash;Bourgouin <code>tp</code> fallback with full endpoint phase weighting (1.0 snow, 0.5 snow/mix or snow/rain, 0.1 mix/mix or dry-to-mix, 0.0 pure rain) multiplied by continuous DGZ / <code>RH_i</code> / omega / <code>Tw</code> SLR (<b>4:1 to 25:1</b>)."
+                    : cm === "thermal_ptype_dgz_tw_no_omega"
+                      ? "Birk&ndash;Bourgouin <code>tp</code> fallback with full endpoint phase weighting multiplied by continuous DGZ / <code>RH_i</code> / <code>Tw</code> SLR (<b>4:1 to 25:1</b>; omega unavailable)."
+                      : cm === "thermal_ptype_t2m_fallback"
+                        ? "Birk&ndash;Bourgouin <code>tp</code> fallback with full endpoint phase weighting multiplied by the 2m-temperature SLR fallback (<b>6:1 to 20:1</b>)."
+                        : "Legacy thermal/thickness precip-type snow liquid equivalent multiplied by a 2m-temperature variable SLR (<b>6:1 to 20:1</b>).";
+
+        const levelBits = ["2m T"];
+        if (c && c.has_d2m) levelBits.push("2m Td");
+        if (c && c.has_t925) levelBits.push("925 hPa T");
+        levelBits.push("850 hPa T");
+        if (c && c.has_t700) levelBits.push("700 hPa T");
+        if (c && c.has_q_aloft) levelBits.push("specific-humidity-derived RH_w/Tw aloft");
+        levelBits.push("1000–500 hPa geopotential thickness");
+
+        const ptypeSummary = pm === "birk_bourgouin_tw_full"
+          ? "Birk et al. (2021)-style wet-bulb Bourgouin (<code>ME_Tw</code> / <code>RE_Tw</code>, full profile with 2m dewpoint and &ge;2 exact geopotential height levels)"
+          : pm === "birk_bourgouin_tw_proxy"
+            ? "Birk et al. (2021)-style wet-bulb Bourgouin (<code>ME_Tw</code> / <code>RE_Tw</code>, proxy thickness/dewpoint fallback)"
+            : pm === "birk_bourgouin_tw"
+              ? "Birk et al. (2021)-style wet-bulb Bourgouin (no wet grid points above 0.6 mm/6h in this step)"
+              : "Thermal/thickness fallback classification";
+
+        const winCount = state.activeWindowSteps.length;
+        const winActualH = winCount * 6;
+        const isTotal = state.windowH === "total";
+        const winTitle = isTotal ? `Cumulative (0&ndash;${winActualH}h)` : `${state.windowH}-Hour Total`;
+        const winDesc = isTotal
+          ? `Running cumulative sum of <b>${winCount}</b> six-hourly steps (F+006 through F+${String(winActualH).padStart(3, "0")}h).`
+          : `Rolling sum of <b>${winCount}</b> six-hourly steps ending at the selected valid time${winActualH < state.windowH ? ` (partial ${winActualH}h window from F+000)` : ""}.`;
 
         if (state.product === "ptype") {
           openModal("6-Hour Averaged Precip Type & Rate", `
-            <p>Each frame averages the prior 6-hour liquid accumulation into <b>in/hr</b> and assigns the dominant precipitation phase:</p>
-            <p>${ptLevels}</p>
-            <p><b>MSLP &amp; H / L Centers:</b> Drawn from smoothed 0.25&deg; sea-level pressure at 4 hPa intervals. Use the inline <b>MSLP</b> and <b>H / L</b> pills (or <b>Layers</b>) to toggle either independently.</p>
+            <p>Each frame averages the prior 6-hour liquid accumulation (<code>tp</code>) into <b>in/hr</b> (dry/trace mask &lt; 0.6 mm/6h) and classifies the dominant phase:</p>
+            <p><b>Algorithm:</b> ${ptypeSummary}. Thresholds: <code>ME_aloft &ge; 1.5 J/kg</code> melt trigger, <code>Tw_sfc &le; 0.5&deg;C</code> surface freezing, <code>RE_low &ge; 0.85 &times; RE_aloft</code> sleet vs. freezing rain, <code>T2m &le; 1.8&deg;C</code> snow cap, with <code>ptype_mix</code> transition flags (<code>12.0 J/kg</code> border band).</p>
+            <p><b>Levels used (${schemaVer}):</b> ${levelBits.join(", ")}${c && c.has_w_aloft ? " (plus omega <code>w</code> at 925–400 hPa for snowfall DGZ lift)." : "."}</p>
+            <p><b>1000–500 hPa Thickness:</b> Drawn from smoothed <code>thickness_dam</code> at <b>6 dam</b> intervals (468–600 dam): <b>540 dam</b> solid bold purple, dashed blue below 540, dashed red above 540. Toggle via the <b>540 / dam</b> pill or <b>Layers</b>.</p>
+            <p><b>MSLP &amp; H / L Centers:</b> Drawn from smoothed 0.25&deg; sea-level pressure at <b>4 hPa</b> intervals. Toggle independently via the inline <b>MSLP</b> / <b>H / L</b> pills or <b>Layers</b>.</p>
           `);
         } else if (state.product === "snow") {
-          openModal(`${state.windowH}-Hour Total Accumulated Snowfall`, `
-            <p>Rolling sum of ${state.windowH / 6} six-hourly snowfall steps ending at the selected valid time (inches).</p>
-            <p><b>Method:</b> ${snowSrc}</p>
+          openModal(`${winTitle} Accumulated Snowfall`, `
+            <p>${winDesc} Displayed in inches (0.1–36+ ramp).</p>
+            <p><b>Method (${cm || "unknown"}, schema ${schemaVer}):</b> ${snowSrc}</p>
+            <p><b>DGZ Profile:</b> Interpolated in ln(<i>p</i>) across 22 levels from <b>412.5 to 937.5 hPa</b> (25 hPa spacing), combining base column-temperature SLR (5:1–10:1), quadratic DGZ boost (<code>1.4&middot;n_eff + 0.32&middot;n_eff&sup2;</code>), low-level compaction (1.0 to 0.75), and smooth surface <code>Tw</code> cap (25:1 at &le;&minus;3&deg;C down to 4:1 at &ge;+3&deg;C).</p>
+            <p><b>Station Values:</b> Toggleable zoom-tiered point labels drawn for values &ge; 0.1 in (0.1 in precision).</p>
           `);
         } else {
-          openModal(`${state.windowH}-Hour Total Accumulated Precipitation`, `
-            <p>Rolling sum of ${state.windowH / 6} six-hourly liquid-equivalent total precipitation (<code>tp</code>) steps ending at the selected valid time (inches).</p>
+          openModal(`${winTitle} Accumulated Precipitation`, `
+            <p>${winDesc} Liquid-equivalent total precipitation (<code>tp</code>) in inches (0.01–50 ramp; schema ${schemaVer}).</p>
+            <p><b>Station Values:</b> Toggleable zoom-tiered point labels drawn for values &ge; 0.05 in (0.01 in precision).</p>
           `);
         }
       });
