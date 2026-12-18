@@ -1234,6 +1234,10 @@
         playing: false,
         playTimer: null,
         cache: new Map(), // `${cycleId}:${stepH}` -> frame
+        rasterCache: new Map(), // `${cycleId}:${stepH}:${product}:${windowH}:${renderMode}` -> HTMLCanvasElement
+        mslpCache: new Map(),   // `${cycleId}:${stepH}` -> { smooth, contours, centers }
+        prefetchToken: 0,
+        lastZoomTier: null,
         currentFrame: null,        // latest single 6h frame
         activeGrid: null,          // Float32Array for snow/precip window total or 6h rate
         activeWindowSteps: [],     // list of stepH summed
@@ -1585,10 +1589,22 @@
         const cycle = state.cycle;
         if (!frame || !cycle || !frame.arrays.msl_hpa) return;
 
-        const smoothed = smoothGrid(frame.arrays.msl_hpa, cycle.grid.nx, cycle.grid.ny, 2);
-        state.mslpSmooth = smoothed;
-        state.mslpContours = buildContours(smoothed, cycle.grid, 4);
-        state.hlCenters = findHighLowCenters(smoothed, cycle.grid);
+        const needMslp = !!(state.mslpByProduct[state.product] || state.hlByProduct[state.product]);
+        if (!needMslp) return;
+
+        const stepH = frame.header.step_h;
+        const key = `${cycle.id}:${stepH}`;
+        let cached = state.mslpCache.get(key);
+        if (!cached) {
+          const smoothed = smoothGrid(frame.arrays.msl_hpa, cycle.grid.nx, cycle.grid.ny, 2);
+          const contours = buildContours(smoothed, cycle.grid, 4);
+          const centers = findHighLowCenters(smoothed, cycle.grid);
+          cached = { smooth: smoothed, contours, centers };
+          state.mslpCache.set(key, cached);
+        }
+        state.mslpSmooth = cached.smooth;
+        state.mslpContours = cached.contours;
+        state.hlCenters = cached.centers;
       }
 
       // =========================================================================
@@ -1613,15 +1629,65 @@
         redraw() {
           this._draw();
         },
+        _buildRasterCanvas(cycle, frame, active) {
+          const g = cycle.grid;
+          const { nx, ny } = g;
+          const stepH = frame.header.step_h;
+          const key = `${cycle.id}:${stepH}:${state.product}:${state.windowH}`;
+          if (state.rasterCache.has(key)) return state.rasterCache.get(key);
+
+          const off = document.createElement("canvas");
+          off.width = nx;
+          off.height = ny;
+          const octx = off.getContext("2d");
+          const img = octx.createImageData(nx, ny);
+          const data = img.data;
+
+          const isPtype = state.product === "ptype";
+          const ptypeArr = frame.arrays.ptype;
+          const ramp = state.product === "snow" ? SNOW_RAMP : PRECIP_RAMP;
+
+          for (let i = 0; i < nx * ny; i++) {
+            const val = active[i];
+            const offIdx = i * 4;
+            if (isPtype) {
+              if (val < 0.0039) continue; // ~0.1 mm/hr cutoff matching reference
+              const code = ptypeArr ? ptypeArr[i] : 0;
+              const lut = PTYPE_LUTS[code];
+              if (!lut) continue;
+              const li = Math.min(127, Math.max(0, Math.round(rateToNorm(val) * 127))) * 3;
+              data[offIdx] = lut[li];
+              data[offIdx + 1] = lut[li + 1];
+              data[offIdx + 2] = lut[li + 2];
+              data[offIdx + 3] = 242;
+            } else {
+              if (val < ramp[0].min) continue;
+              let rgb = ramp[0].rgb;
+              for (let k = ramp.length - 1; k >= 0; k--) {
+                if (val >= ramp[k].min) {
+                  rgb = ramp[k].rgb;
+                  break;
+                }
+              }
+              data[offIdx] = rgb[0];
+              data[offIdx + 1] = rgb[1];
+              data[offIdx + 2] = rgb[2];
+              data[offIdx + 3] = 242;
+            }
+          }
+          octx.putImageData(img, 0, 0);
+          state.rasterCache.set(key, off);
+          return off;
+        },
         _draw() {
           if (!this._map || !this._canvas) return;
           const size = this._map.getSize();
           const topLeft = this._map.containerPointToLayerPoint([0, 0]);
           L.DomUtil.setPosition(this._canvas, topLeft);
 
-          const scale = Math.min(window.devicePixelRatio || 1, 1.0);
-          const w = Math.max(1, Math.round(size.x * scale));
-          const h = Math.max(1, Math.round(size.y * scale));
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(1, Math.round(size.x * dpr));
+          const h = Math.max(1, Math.round(size.y * dpr));
           if (this._canvas.width !== w || this._canvas.height !== h) {
             this._canvas.width = w;
             this._canvas.height = h;
@@ -1631,7 +1697,8 @@
           this._canvas.style.opacity = String(state.opacity);
 
           const ctx = this._canvas.getContext("2d");
-          ctx.clearRect(0, 0, w, h);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, size.x, size.y);
 
           const cycle = state.cycle;
           const frame = state.currentFrame;
@@ -1639,92 +1706,15 @@
           if (!cycle || !frame || !active) return;
 
           const g = cycle.grid;
-          const nx = g.nx;
-          const ny = g.ny;
-          const invDx = 1.0 / g.dx;
-          const invDy = 1.0 / g.dy;
-          const isPtype = state.product === "ptype";
-          const ptypeArr = frame.arrays.ptype;
-          const ramp = state.product === "snow" ? SNOW_RAMP : PRECIP_RAMP;
-          const smooth = state.renderMode === "smooth";
+          const srcCanvas = this._buildRasterCanvas(cycle, frame, active);
+          const nw = this._map.latLngToContainerPoint([g.lat_max, g.lon_min]);
+          const se = this._map.latLngToContainerPoint([g.lat_min, g.lon_max]);
 
-          const img = ctx.createImageData(w, h);
-          const data = img.data;
-
-          const zoom = this._map.getZoom();
-          const worldSize = 256 * Math.pow(2, zoom);
-          const pixelOrigin = this._map.getPixelOrigin();
-          const pxOriginX = pixelOrigin.x + topLeft.x;
-          const pxOriginY = pixelOrigin.y + topLeft.y;
-          const invScale = 1.0 / scale;
-
-          for (let py = 0; py < h; py++) {
-            const wy = pxOriginY + py * invScale;
-            const yNorm = 0.5 - wy / worldSize;
-            const lat = (Math.atan(Math.sinh(2.0 * Math.PI * yNorm)) * 180.0) / Math.PI;
-            if (lat > g.lat_max || lat < g.lat_min) continue;
-
-            const fy = (g.lat_max - lat) * invDy;
-            const y0 = Math.floor(fy);
-            if (y0 < 0 || y0 >= ny) continue;
-            const y1 = Math.min(ny - 1, y0 + 1);
-            const ty = fy - y0;
-            const ry = Math.min(ny - 1, Math.max(0, Math.round(fy)));
-
-            for (let px = 0; px < w; px++) {
-              const wx = pxOriginX + px * invScale;
-              const lon = (wx / worldSize) * 360.0 - 180.0;
-              if (lon < g.lon_min || lon > g.lon_max) continue;
-
-              const fx = (lon - g.lon_min) * invDx;
-              const x0 = Math.floor(fx);
-              if (x0 < 0 || x0 >= nx) continue;
-              const x1 = Math.min(nx - 1, x0 + 1);
-              const tx = fx - x0;
-              const rx = Math.min(nx - 1, Math.max(0, Math.round(fx)));
-
-              let val;
-              if (smooth) {
-                const i00 = y0 * nx + x0;
-                const i01 = y0 * nx + x1;
-                const i10 = y1 * nx + x0;
-                const i11 = y1 * nx + x1;
-                const v0 = active[i00] * (1 - tx) + active[i01] * tx;
-                const v1 = active[i10] * (1 - tx) + active[i11] * tx;
-                val = v0 * (1 - ty) + v1 * ty;
-              } else {
-                val = active[ry * nx + rx];
-              }
-
-              if (isPtype) {
-                if (val < 0.0039) continue; // ~0.1 mm/hr cutoff matching reference
-                const code = ptypeArr ? ptypeArr[ry * nx + rx] : 0;
-                const lut = PTYPE_LUTS[code];
-                if (!lut) continue;
-                const idx = Math.min(127, Math.max(0, Math.round(rateToNorm(val) * 127))) * 3;
-                const off = (py * w + px) * 4;
-                data[off] = lut[idx];
-                data[off + 1] = lut[idx + 1];
-                data[off + 2] = lut[idx + 2];
-                data[off + 3] = 242;
-              } else {
-                if (val < ramp[0].min) continue;
-                let rgb = ramp[0].rgb;
-                for (let k = ramp.length - 1; k >= 0; k--) {
-                  if (val >= ramp[k].min) {
-                    rgb = ramp[k].rgb;
-                    break;
-                  }
-                }
-                const off = (py * w + px) * 4;
-                data[off] = rgb[0];
-                data[off + 1] = rgb[1];
-                data[off + 2] = rgb[2];
-                data[off + 3] = 242;
-              }
-            }
-          }
-          ctx.putImageData(img, 0, 0);
+          ctx.save();
+          ctx.imageSmoothingEnabled = state.renderMode === "smooth";
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(srcCanvas, nw.x, nw.y, se.x - nw.x, se.y - nw.y);
+          ctx.restore();
         },
       });
 
@@ -2427,7 +2417,30 @@
         const defaultIdx = state.product === "ptype"
           ? Math.min(3, found.steps.length - 1)
           : Math.min(3, found.steps.length - 1);
-        selectStep(defaultIdx);
+        selectStep(defaultIdx).then(() => prefetchCycle(found));
+      }
+
+      function prefetchCycle(cycle) {
+        const token = ++state.prefetchToken;
+        let i = 0;
+        const next = () => {
+          if (token !== state.prefetchToken || !state.cycle || state.cycle.id !== cycle.id) return;
+          if (i >= cycle.steps.length) return;
+          const stepH = cycle.steps[i++];
+          const key = `${cycle.id}:${stepH}`;
+          if (!state.cache.has(key)) {
+            loadStepFrame(cycle, stepH).catch(() => {}).finally(() => {
+              if (token !== state.prefetchToken) return;
+              if ("requestIdleCallback" in window) requestIdleCallback(next, { timeout: 1000 });
+              else setTimeout(next, 60);
+            });
+          } else {
+            if ("requestIdleCallback" in window) requestIdleCallback(next, { timeout: 250 });
+            else setTimeout(next, 10);
+          }
+        };
+        if ("requestIdleCallback" in window) requestIdleCallback(next, { timeout: 600 });
+        else setTimeout(next, 120);
       }
 
       function fitConus() {
@@ -2778,7 +2791,7 @@
         state.playing = false;
         elPlayBtn.innerHTML = "&#9654;";
         if (state.playTimer) {
-          clearInterval(state.playTimer);
+          clearTimeout(state.playTimer);
           state.playTimer = null;
         }
       }
@@ -2790,10 +2803,16 @@
         }
         state.playing = true;
         elPlayBtn.innerHTML = "&#10074;&#10074;";
-        state.playTimer = setInterval(() => {
-          if (!state.cycle) return;
-          selectStep((state.stepIdx + 1) % state.cycle.steps.length);
-        }, 420);
+        const tick = async () => {
+          if (!state.playing || !state.cycle) return;
+          const nextIdx = (state.stepIdx + 1) % state.cycle.steps.length;
+          await selectStep(nextIdx);
+          if (!state.playing) return;
+          state.playTimer = setTimeout(() => {
+            requestAnimationFrame(tick);
+          }, 360);
+        };
+        requestAnimationFrame(tick);
       }
 
       elCycle.addEventListener("change", () => {
