@@ -369,6 +369,14 @@
       background: linear-gradient(90deg, #0033cc 50%, #dc2626 50%);
     }
 
+    .toggle-pill.tw2m-pill.on .dot {
+      background: #ec4899;
+      box-shadow: 0 0 0 2px rgba(236, 72, 153, 0.25);
+    }
+    .toggle-pill.twaloft-pill.on .dot {
+      background: #f97316;
+      box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.25);
+    }
     .toggle-pill.thickness-pill.on .dot {
       background: linear-gradient(90deg, #2563eb 50%, #dc2626 50%);
     }
@@ -494,7 +502,7 @@
     }
 
     .legend-card.wide-ptype {
-      max-width: min(760px, calc(100% - 24px));
+      max-width: min(880px, calc(100% - 24px));
     }
 
     .legend-title {
@@ -555,8 +563,8 @@
     /* 4-Ramp P-Type Legend Grid (matching PolarWx + RRFS style) */
     .ptype-grid {
       display: grid;
-      grid-template-columns: repeat(4, minmax(112px, 1fr));
-      gap: 8px 12px;
+      grid-template-columns: repeat(5, minmax(98px, 1fr));
+      gap: 8px 10px;
     }
 
     .ptype-item {
@@ -888,6 +896,8 @@
           <label class="check-row"><input type="checkbox" id="toggle-mslp" checked /> MSLP Isobars (4 hPa)</label>
           <label class="check-row"><input type="checkbox" id="toggle-hl" checked /> High / Low Pressure Centers</label>
           <label class="check-row"><input type="checkbox" id="toggle-thickness-dam" checked /> 1000–500 hPa Thickness (6 dam, 540 bold)</label>
+          <label class="check-row"><input type="checkbox" id="toggle-tw2m" checked /> 2m Wet-Bulb 0&deg;C Contour</label>
+          <label class="check-row"><input type="checkbox" id="toggle-twaloft" checked /> Aloft Wet-Bulb 0&deg;C (925–700 hPa max)</label>
           <div class="section-tag">Map Reference</div>
           <label class="check-row"><input type="checkbox" id="toggle-counties" checked /> US Counties</label>
           <label class="check-row"><input type="checkbox" id="toggle-states" checked /> States &amp; Provinces</label>
@@ -934,6 +944,12 @@
       </button>
       <button id="pill-thickness" type="button" class="toggle-pill thickness-pill on" title="Toggle 1000–500 hPa thickness contours (6 dam, 540 bold)">
         <span class="dot"></span>540 / dam
+      </button>
+      <button id="pill-tw2m" type="button" class="toggle-pill tw2m-pill on" title="Toggle 2m wet-bulb 0°C contour line">
+        <span class="dot"></span>Tw 0&deg;
+      </button>
+      <button id="pill-twaloft" type="button" class="toggle-pill twaloft-pill on" title="Toggle aloft max wet-bulb 0°C contour (925–700 hPa)">
+        <span class="dot"></span>Tw&uarr; 0&deg;
       </button>
     </div>
   </header>
@@ -1049,6 +1065,7 @@
         2: { name: "Snow",       badge: "#1d4ed8" },
         3: { name: "Sleet",      badge: "#e05252" },
         4: { name: "Freezing Rain", badge: "#b11ba2" },
+        5: { name: "Mix",        badge: "#f59e0b" },
       };
 
       // Continuous RGB gradients (t in [0..1] mapped piecewise-log across RATE_ANCHORS)
@@ -1090,6 +1107,13 @@
           [0.66, [191, 50,  177]],
           [0.84, [156, 15,  148]],
           [1.00, [94,  9,   129]],
+        ],
+        // Mix (transition zone where ptype_mix === 1): amber -> gold -> deep orange
+        5: [
+          [0.00, [254, 240, 138]],
+          [0.32, [251, 191, 36]],
+          [0.66, [245, 158, 11]],
+          [1.00, [194, 65,  12]],
         ],
       };
 
@@ -1255,11 +1279,15 @@
         mslpSmooth: null,          // smoothed Float32Array of msl_hpa
         mslpContours: [],          // [{ level, paths: [[lon,lat],...] }]
         thicknessContours: [],     // [{ level, paths: [[lon,lat],...] }]
+        tw2mContours: [],          // [{ level: 0, paths: [[lon,lat],...] }]
+        twAloftContours: [],       // [{ level: 0, paths: [[lon,lat],...] }]
         hlCenters: [],             // [{ type:'H'|'L', val, lon, lat }]
         // Per-product synoptic toggles (ON by default for ptype, OFF for accum totals)
         mslpByProduct:      { ptype: true, snow: false, precip: false },
         hlByProduct:        { ptype: true, snow: false, precip: false },
         thicknessByProduct: { ptype: true, snow: false, precip: false },
+        tw2mByProduct:      { ptype: true, snow: false, precip: false },
+        twAloftByProduct:   { ptype: true, snow: false, precip: false },
         geoData: {},               // stored raw GeoJSON for PNG export
         boundaryLayers: {},
         stateMarkers: [],
@@ -1278,9 +1306,13 @@
       const elToggleMslp = document.getElementById("toggle-mslp");
       const elToggleHL = document.getElementById("toggle-hl");
       const elToggleThickness = document.getElementById("toggle-thickness-dam");
+      const elToggleTw2m = document.getElementById("toggle-tw2m");
+      const elToggleTwAloft = document.getElementById("toggle-twaloft");
       const elPillMslp = document.getElementById("pill-mslp");
       const elPillHL = document.getElementById("pill-hl");
       const elPillThickness = document.getElementById("pill-thickness");
+      const elPillTw2m = document.getElementById("pill-tw2m");
+      const elPillTwAloft = document.getElementById("pill-twaloft");
       const elPillDivider = document.getElementById("ptype-pill-divider");
       const elSlider = document.getElementById("step-slider");
       const elTimeReadout = document.getElementById("time-readout");
@@ -1389,7 +1421,7 @@
         15: [],
       };
 
-      function buildContours(field, g, intervalHpa) {
+      function buildContours(field, g, intervalHpa, explicitLevels = null) {
         const nx = g.nx;
         const ny = g.ny;
         let minV = Infinity;
@@ -1403,8 +1435,15 @@
         }
         if (!Number.isFinite(minV)) return [];
 
-        const startLvl = Math.ceil(minV / intervalHpa) * intervalHpa;
-        const endLvl = Math.floor(maxV / intervalHpa) * intervalHpa;
+        const levelsToBuild = Array.isArray(explicitLevels)
+          ? explicitLevels.filter((v) => v >= minV && v <= maxV)
+          : (() => {
+              const arr = [];
+              const startLvl = Math.ceil(minV / intervalHpa) * intervalHpa;
+              const endLvl = Math.floor(maxV / intervalHpa) * intervalHpa;
+              for (let l = startLvl; l <= endLvl; l += intervalHpa) arr.push(l);
+              return arr;
+            })();
         const results = [];
 
         const interp = (a, b, lvl) => {
@@ -1422,7 +1461,7 @@
 
         const keyOf = (pt) => `${Math.round(pt[0] * 1000)},${Math.round(pt[1] * 1000)}`;
 
-        for (let lvl = startLvl; lvl <= endLvl; lvl += intervalHpa) {
+        for (const lvl of levelsToBuild) {
           const segs = [];
           for (let y = 0; y < ny - 1; y++) {
             const row = y * nx;
@@ -1613,12 +1652,24 @@
 
       function recomputeThickness() {
         state.thicknessContours = [];
+        state.tw2mContours = [];
+        state.twAloftContours = [];
         const frame = state.currentFrame;
         const cycle = state.cycle;
         if (!frame || !cycle || !frame.arrays.thickness_dam) return;
 
         const smoothed = smoothGrid(frame.arrays.thickness_dam, cycle.grid.nx, cycle.grid.ny, 1);
         state.thicknessContours = buildContours(smoothed, cycle.grid, 6);
+        state.tw2mContours = [];
+        state.twAloftContours = [];
+        if (frame.arrays.tw2m_c) {
+          const tw2Sm = smoothGrid(frame.arrays.tw2m_c, cycle.grid.nx, cycle.grid.ny, 1);
+          state.tw2mContours = buildContours(tw2Sm, cycle.grid, 1, [0]);
+        }
+        if (frame.arrays.tw_aloft_max_c) {
+          const twASm = smoothGrid(frame.arrays.tw_aloft_max_c, cycle.grid.nx, cycle.grid.ny, 1);
+          state.twAloftContours = buildContours(twASm, cycle.grid, 1, [0]);
+        }
       }
 
       // =========================================================================
@@ -1730,7 +1781,10 @@
                 // Keep precip-type discrete (no cross-band smearing)
                 const val = active[ry * nx + rx];
                 if (val < 0.0039) continue;
-                const code = ptypeArr ? ptypeArr[ry * nx + rx] : 0;
+                const gridIdx = ry * nx + rx;
+                const rawCode = ptypeArr ? ptypeArr[gridIdx] : 0;
+                const isMixCell = frame.arrays.ptype_mix && frame.arrays.ptype_mix[gridIdx] === 1 && rawCode !== 0;
+                const code = isMixCell ? 5 : rawCode;
                 const lut = PTYPE_LUTS[code];
                 if (!lut) continue;
                 const norm = rateToNorm(val);
@@ -1960,21 +2014,83 @@
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, size.x, size.y);
 
-          if (!state.thicknessByProduct[state.product] || state.thicknessContours.length === 0) return;
-
-          drawThicknessToContext(
-            ctx,
-            state.thicknessContours,
-            (lon, lat) => {
-              const p = this._map.latLngToContainerPoint([lat, lon]);
-              return [p.x, p.y];
-            },
-            size.x,
-            size.y,
-            state.dark
-          );
+          const projFn = (lon, lat) => {
+            const p = this._map.latLngToContainerPoint([lat, lon]);
+            return [p.x, p.y];
+          };
+          if (state.thicknessByProduct[state.product] && state.thicknessContours.length > 0) {
+            drawThicknessToContext(ctx, state.thicknessContours, projFn, size.x, size.y, state.dark);
+          }
+          if (state.twAloftByProduct[state.product] && state.twAloftContours.length > 0) {
+            drawTwZeroToContext(ctx, state.twAloftContours, projFn, size.x, size.y, state.dark, {
+              color: state.dark ? "#fb923c" : "#ea580c",
+              dash: [6, 4],
+              width: 2.0,
+              label: "0° Tw↑",
+            });
+          }
+          if (state.tw2mByProduct[state.product] && state.tw2mContours.length > 0) {
+            drawTwZeroToContext(ctx, state.tw2mContours, projFn, size.x, size.y, state.dark, {
+              color: state.dark ? "#f472b6" : "#db2777",
+              dash: [],
+              width: 2.2,
+              label: "0° Tw",
+            });
+          }
         },
       });
+
+      function drawTwZeroToContext(ctx, contours, projectFn, w, h, dark, opts) {
+        const halo = dark ? "rgba(15, 23, 42, 0.92)" : "rgba(255, 255, 255, 0.92)";
+        ctx.save();
+        ctx.strokeStyle = opts.color;
+        ctx.lineWidth = opts.width;
+        ctx.setLineDash(opts.dash);
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        const labelCandidates = [];
+        for (const group of contours) {
+          for (const path of group.paths) {
+            if (!path || path.length < 2) continue;
+            ctx.beginPath();
+            let accLen = 0;
+            let prev = null;
+            const pts = [];
+            for (let i = 0; i < path.length; i++) {
+              const p = projectFn(path[i][0], path[i][1]);
+              pts.push(p);
+              if (i === 0) ctx.moveTo(p[0], p[1]);
+              else {
+                ctx.lineTo(p[0], p[1]);
+                accLen += Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+              }
+              prev = p;
+            }
+            ctx.stroke();
+            if (accLen > 110) {
+              const mid = pts[Math.floor(pts.length * 0.5)];
+              if (mid[0] > 30 && mid[0] < w - 30 && mid[1] > 24 && mid[1] < h - 24) {
+                labelCandidates.push(mid);
+              }
+            }
+          }
+        }
+        ctx.setLineDash([]);
+        ctx.font = "700 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const placed = [];
+        for (const [lx, ly] of labelCandidates) {
+          if (placed.some(([px, py]) => Math.hypot(lx - px, ly - py) < 120)) continue;
+          placed.push([lx, ly]);
+          ctx.lineWidth = 3.2;
+          ctx.strokeStyle = halo;
+          ctx.strokeText(opts.label, lx, ly);
+          ctx.fillStyle = opts.color;
+          ctx.fillText(opts.label, lx, ly);
+        }
+        ctx.restore();
+      }
 
       function drawThicknessToContext(ctx, contours, projectFn, w, h, dark) {
         const refLevel = 540;
@@ -2615,30 +2731,46 @@
       function syncSynopticToggleUI() {
         const hasMsl = !!(state.cycle && state.cycle.has_msl !== false && state.currentFrame && state.currentFrame.arrays.msl_hpa);
         const hasThickness = !!(state.cycle && state.cycle.has_thickness_dam !== false && state.currentFrame && state.currentFrame.arrays.thickness_dam);
+        const hasTw2m = !!(state.currentFrame && state.currentFrame.arrays.tw2m_c);
+        const hasTwAloft = !!(state.currentFrame && state.currentFrame.arrays.tw_aloft_max_c);
         const mslpOn = !!state.mslpByProduct[state.product];
         const hlOn = !!state.hlByProduct[state.product];
         const thicknessOn = !!state.thicknessByProduct[state.product];
+        const tw2mOn = !!state.tw2mByProduct[state.product];
+        const twAloftOn = !!state.twAloftByProduct[state.product];
         const thicknessDisabled = !hasThickness && !!state.currentFrame;
+        const tw2mDisabled = !hasTw2m && !!state.currentFrame;
+        const twAloftDisabled = !hasTwAloft && !!state.currentFrame;
 
         elToggleMslp.checked = mslpOn;
         elToggleHL.checked = hlOn;
         elToggleThickness.checked = thicknessOn;
+        if (elToggleTw2m) elToggleTw2m.checked = tw2mOn;
+        if (elToggleTwAloft) elToggleTwAloft.checked = twAloftOn;
         elToggleMslp.disabled = !hasMsl && !!state.currentFrame;
         elToggleHL.disabled = !hasMsl && !!state.currentFrame;
         elToggleThickness.disabled = thicknessDisabled;
+        if (elToggleTw2m) elToggleTw2m.disabled = tw2mDisabled;
+        if (elToggleTwAloft) elToggleTwAloft.disabled = twAloftDisabled;
 
         const isPtype = state.product === "ptype";
         elPillMslp.classList.toggle("hidden", !isPtype);
         elPillHL.classList.toggle("hidden", !isPtype);
         elPillThickness.classList.toggle("hidden", !isPtype);
+        if (elPillTw2m) elPillTw2m.classList.toggle("hidden", !isPtype);
+        if (elPillTwAloft) elPillTwAloft.classList.toggle("hidden", !isPtype);
         elPillDivider.classList.toggle("hidden", !isPtype);
 
         elPillMslp.classList.toggle("on", mslpOn);
         elPillHL.classList.toggle("on", hlOn);
         elPillThickness.classList.toggle("on", thicknessOn && !thicknessDisabled);
+        if (elPillTw2m) elPillTw2m.classList.toggle("on", tw2mOn && !tw2mDisabled);
+        if (elPillTwAloft) elPillTwAloft.classList.toggle("on", twAloftOn && !twAloftDisabled);
         elPillMslp.disabled = elToggleMslp.disabled;
         elPillHL.disabled = elToggleHL.disabled;
         elPillThickness.disabled = thicknessDisabled;
+        if (elPillTw2m) elPillTw2m.disabled = tw2mDisabled;
+        if (elPillTwAloft) elPillTwAloft.disabled = twAloftDisabled;
       }
 
       function setMslpToggle(val) {
@@ -2656,6 +2788,20 @@
 
       function setThicknessToggle(val) {
         state.thicknessByProduct[state.product] = val;
+        syncSynopticToggleUI();
+        thicknessLayer.redraw();
+        renderLegend();
+      }
+
+      function setTw2mToggle(val) {
+        state.tw2mByProduct[state.product] = val;
+        syncSynopticToggleUI();
+        thicknessLayer.redraw();
+        renderLegend();
+      }
+
+      function setTwAloftToggle(val) {
+        state.twAloftByProduct[state.product] = val;
         syncSynopticToggleUI();
         thicknessLayer.redraw();
         renderLegend();
@@ -2698,6 +2844,7 @@
               ["Snow", PTYPE_STOPS[2]],
               ["Sleet", PTYPE_STOPS[3]],
               ["Freezing Rain", PTYPE_STOPS[4]],
+              ["Mix", PTYPE_STOPS[5]],
             ].map(([name, stops]) => `
               <div class="ptype-item">
                 <span class="ptype-item-label">${name}</span>
@@ -2850,6 +2997,8 @@
         state.activeGrid = null;
         state.mslpContours = [];
         state.thicknessContours = [];
+        state.tw2mContours = [];
+        state.twAloftContours = [];
         state.hlCenters = [];
 
         elSlider.max = String(found.steps.length - 1);
@@ -2926,7 +3075,9 @@
         const t2mC = a.t2m_c ? a.t2m_c[i] : null;
         const t2mF = t2mC !== null ? ((t2mC * 9) / 5 + 32).toFixed(1) : "\u2014";
         const msl = a.msl_hpa ? `${a.msl_hpa[i].toFixed(1)} hPa` : "\u2014";
-        const pCode = a.ptype ? a.ptype[i] : 0;
+        const rawPCode = a.ptype ? a.ptype[i] : 0;
+        const isMixRo = a.ptype_mix && a.ptype_mix[i] === 1 && rawPCode !== 0;
+        const pCode = isMixRo ? 5 : rawPCode;
         const pInfo = PTYPE_META[pCode] || PTYPE_META[0];
         const rateInHr = a.precip_6h_in ? (a.precip_6h_in[i] / 6.0).toFixed(3) : "\u2014";
 
@@ -2948,6 +3099,8 @@
           `<strong>${lat.toFixed(2)}&deg;N, ${Math.abs(lon).toFixed(2)}&deg;${lon < 0 ? "W" : "E"}</strong><br>` +
           mainLine +
           `2m Temp: ${t2mF}&deg;F (${t2mC !== null ? t2mC.toFixed(1) : "\u2014"}&deg;C)<br>` +
+          (a.tw2m_c ? `2m Tw: ${((a.tw2m_c[i] * 9) / 5 + 32).toFixed(1)}&deg;F (${a.tw2m_c[i].toFixed(1)}&deg;C)<br>` : "") +
+          (a.tw_aloft_max_c ? `Aloft Tw max: ${a.tw_aloft_max_c[i].toFixed(1)}&deg;C<br>` : "") +
           `MSLP: ${msl}`;
         elReadout.classList.remove("hidden");
       });
@@ -3050,6 +3203,22 @@
         if (state.thicknessByProduct[state.product] && state.thicknessContours.length > 0) {
           drawThicknessToContext(ctx, state.thicknessContours, proj, outW, headerH + mapH, state.dark);
         }
+        if (state.twAloftByProduct[state.product] && state.twAloftContours.length > 0) {
+          drawTwZeroToContext(ctx, state.twAloftContours, proj, outW, headerH + mapH, state.dark, {
+            color: state.dark ? "#fb923c" : "#ea580c",
+            dash: [6, 4],
+            width: 2.0,
+            label: "0° Tw↑",
+          });
+        }
+        if (state.tw2mByProduct[state.product] && state.tw2mContours.length > 0) {
+          drawTwZeroToContext(ctx, state.tw2mContours, proj, outW, headerH + mapH, state.dark, {
+            color: state.dark ? "#f472b6" : "#db2777",
+            dash: [],
+            width: 2.2,
+            label: "0° Tw",
+          });
+        }
         if (state.mslpByProduct[state.product] && state.mslpContours.length > 0) {
           drawMslpToContext(ctx, state.mslpContours, proj, outW, headerH + mapH, state.dark);
         }
@@ -3099,9 +3268,10 @@
             ["Snow (in/hr)", PTYPE_STOPS[2]],
             ["Sleet (in/hr)", PTYPE_STOPS[3]],
             ["Freezing Rain (in/hr)", PTYPE_STOPS[4]],
+            ["Mix (in/hr)", PTYPE_STOPS[5]],
           ];
-          const gap = 18;
-          const bw = (outW - 28 - gap * 3) / 4;
+          const gap = 14;
+          const bw = (outW - 28 - gap * 4) / 5;
           types.forEach(([label, stops], idx) => {
             const bx = 14 + idx * (bw + gap);
             ctx.fillStyle = state.dark ? "#f1f5f9" : "#0f172a";
@@ -3325,6 +3495,10 @@
       elPillHL.addEventListener("click", () => setHlToggle(!state.hlByProduct[state.product]));
       elToggleThickness.addEventListener("change", () => setThicknessToggle(elToggleThickness.checked));
       elPillThickness.addEventListener("click", () => setThicknessToggle(!state.thicknessByProduct[state.product]));
+      if (elToggleTw2m) elToggleTw2m.addEventListener("change", () => setTw2mToggle(elToggleTw2m.checked));
+      if (elToggleTwAloft) elToggleTwAloft.addEventListener("change", () => setTwAloftToggle(elToggleTwAloft.checked));
+      if (elPillTw2m) elPillTw2m.addEventListener("click", () => setTw2mToggle(!state.tw2mByProduct[state.product]));
+      if (elPillTwAloft) elPillTwAloft.addEventListener("click", () => setTwAloftToggle(!state.twAloftByProduct[state.product]));
 
       elOpacity.addEventListener("input", () => {
         state.opacity = parseFloat(elOpacity.value);
