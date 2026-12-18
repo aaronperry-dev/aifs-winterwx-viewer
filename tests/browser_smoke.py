@@ -29,6 +29,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+def check_docks(page):
+    # All UI docks must be separate from the map and zoom controls.
+    page.locator('#layers-menu').click()
+    page.wait_for_function("!document.querySelector('#config-dock').classList.contains('hidden')")
+    page.wait_for_function("document.querySelector('#map').clientWidth === document.querySelector('.aifs-annotation-canvas').clientWidth")
+    assert page.evaluate("""()=>{
+        const map=document.querySelector('#map').getBoundingClientRect(),
+          controls=document.querySelector('#config-dock').getBoundingClientRect(),
+          info=document.querySelector('.map-info-dock').getBoundingClientRect();
+        const noOverlap=(a,b)=>a.right<=b.left+1||a.left>=b.right-1||a.bottom<=b.top+1||a.top>=b.bottom-1;
+        const zoom=document.querySelector('.leaflet-control-zoom-in'),z=zoom.getBoundingClientRect();
+        return noOverlap(map,controls)&&noOverlap(map,info)&&zoom.contains(document.elementFromPoint(z.left+z.width/2,z.top+z.height/2));
+    }""")
+    page.locator('#btn-close-config').click()
+
+
 def run_fixture(browser, fixture, modern):
     # Serve fixtures via real HTTP (also works when browser worker fetches data).
     handler = functools.partial(Handler, directory=str(ROOT / 'docs'), fixture=fixture)
@@ -49,8 +65,32 @@ def run_fixture(browser, fixture, modern):
             page.wait_for_function("document.querySelector('#legend-card').innerText.includes('Modified Bourgouin') && " + ready)
             assert page.locator('#pill-tw2m').is_enabled()
             assert page.locator('#pill-twaloft').is_enabled()
+            page.locator('#btn-view-us').click()
+            page.wait_for_function("""()=>{const c=document.querySelector('.aifs-annotation-canvas');return +c.dataset.twSurfacePaths>0&&+c.dataset.twAloftPaths>0&&+c.dataset.labelCount>0&&c.dataset.labelText.includes('32.0°F')&&c.dataset.labelText.includes('inHg')&&c.dataset.labelText.includes('ft')}""")
+            page.locator('#pill-tw2m').click()
+            page.wait_for_function("+document.querySelector('.aifs-annotation-canvas').dataset.twSurfacePaths===0")
+            page.locator('#pill-tw2m').click()
+            page.wait_for_function("+document.querySelector('.aifs-annotation-canvas').dataset.twSurfacePaths>0")
+            page.locator('#btn-view-ne').click()
+            # Validate imperial readout using a point in the live grid.
+            box=page.locator('#map').bounding_box()
+            page.mouse.move(box['x']+box['width']*.5,box['y']+box['height']*.5)
+            page.wait_for_function("document.querySelector('#readout').innerText.includes('°F') && document.querySelector('#readout').innerText.includes('inHg')")
+            inspector=page.locator('#readout').inner_text()
+            assert '°C' not in inspector and 'hPa' not in inspector and ' dam' not in inspector
+            check_docks(page)
+            with page.expect_download() as download:
+                page.locator('#btn-png').click()
+            assert download.value.path().read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
+            page.set_viewport_size({'width':390,'height':844})
+            check_docks(page)
         else:
             page.wait_for_function("document.querySelector('#legend-card').innerText.includes('Ending Type') && " + ready)
+            assert page.locator('#pill-tw2m').is_disabled()
+            assert page.locator('#pill-twaloft').is_disabled()
+            assert not page.locator('#toggle-tw2m').is_checked()
+            assert 'no wet-bulb fields' in page.locator('#contour-key').inner_text()
+            check_docks(page)
             page.locator('#product-select').select_option('snow')
             page.locator('#window-select').select_option('total')
             page.wait_for_function("document.querySelector('#legend-title').innerText.includes('Cumulative') && " + ready)
@@ -100,7 +140,7 @@ def main():
             run_fixture(browser, ROOT / 'tests/fixtures', modern=True)
         finally:
             browser.close()
-    print('Browser tests: fixed legacy and schema-7 fixtures, forecast navigation, product/window race, PNG and wet-bulb overlays passed')
+    print('Browser tests: legacy availability, actual v7 wet-bulb paths and labels, imperial readout, desktop/mobile non-overlapping docks, forecast navigation and PNG passed')
 
 
 if __name__ == '__main__':
