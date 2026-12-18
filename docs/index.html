@@ -3,47 +3,1184 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AIFS Snowfall Forecast</title>
+  <title>AIFS Winter Weather Viewer — 240h Snowfall &amp; P-Type</title>
+  <meta name="description" content="Interactive 00Z/12Z ECMWF AIFS Single 0.25° snowfall and precipitation-type forecast viewer out to F+240h." />
+  <link rel="canonical" href="https://aaronperry-dev.github.io/aifs-winterwx-viewer/" />
+  <meta property="og:title" content="AIFS Winter Weather Viewer" />
+  <meta property="og:description" content="Interactive 00Z/12Z ECMWF AIFS 240-hour snowfall and precipitation-type forecast map." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://aaronperry-dev.github.io/aifs-winterwx-viewer/" />
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+  />
   <style>
+    :root {
+      --bg-ocean: #e3edf2;
+      --bg-land: #f7f8fa;
+      --ink: #102a43;
+      --ink-muted: #486581;
+      --surface: rgba(255, 255, 255, 0.92);
+      --border: rgba(159, 179, 200, 0.65);
+      --accent: #1e5fa6;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #f4f6f8;
-      color: #102a43;
       margin: 0;
-      padding: 2rem 1rem;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg-ocean);
+      color: var(--ink);
+      overflow: hidden;
+    }
+
+    #map {
+      height: 100%;
+      width: 100%;
+      background: var(--bg-ocean);
+    }
+
+    /* Move default Leaflet zoom control slightly below top bar */
+    .leaflet-top.leaflet-left {
+      top: 76px;
+    }
+
+    .leaflet-control-zoom a {
+      color: var(--ink);
+      background: var(--surface);
+      border-color: var(--border);
+    }
+
+    /* HUD panels */
+    .hud {
+      position: fixed;
+      z-index: 900;
+      background: var(--surface);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border);
+      box-shadow: 0 4px 18px rgba(16, 42, 67, 0.1);
+    }
+
+    .hud-top {
+      top: 10px;
+      left: 12px;
+      right: 12px;
+      border-radius: 10px;
+      padding: 8px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .brand .meta {
+      display: block;
+      font-size: 0.74rem;
+      color: var(--ink-muted);
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .control-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.78rem;
+      color: var(--ink-muted);
+    }
+
+    .control-group label {
+      font-weight: 600;
+    }
+
+    select {
+      font-size: 0.78rem;
+      color: var(--ink);
+      background: #fff;
+      border: 1px solid #cbd2d9;
+      border-radius: 6px;
+      padding: 4px 8px;
+    }
+
+    input[type="range"] {
+      accent-color: var(--accent);
+    }
+
+    #opacity-range {
+      width: 72px;
+    }
+
+    .layers-menu {
+      position: relative;
+      font-size: 0.78rem;
+    }
+
+    .layers-menu summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 4px 10px;
+      border: 1px solid #cbd2d9;
+      border-radius: 6px;
+      background: #fff;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .layers-panel {
+      position: absolute;
+      right: 0;
+      top: 32px;
+      min-width: 180px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      box-shadow: 0 6px 20px rgba(16, 42, 67, 0.14);
       display: flex;
       flex-direction: column;
+      gap: 6px;
+    }
+
+    .layers-panel label {
+      display: flex;
       align-items: center;
+      gap: 6px;
+      font-size: 0.78rem;
+      cursor: pointer;
     }
-    .card {
-      max-width: 1100px;
-      width: 100%;
-      background: #ffffff;
+
+    /* Readout pill */
+    .readout {
+      right: 12px;
+      top: 76px;
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 0.76rem;
+      line-height: 1.45;
+      min-width: 185px;
+      pointer-events: none;
+    }
+
+    .readout strong {
+      color: var(--ink);
+    }
+
+    .status-banner {
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
       border-radius: 10px;
-      box-shadow: 0 4px 16px rgba(16, 42, 67, 0.08);
-      overflow: hidden;
-      padding: 1rem;
-    }
-    img {
-      width: 100%;
-      height: auto;
-      display: block;
-      border-radius: 6px;
-    }
-    footer {
-      margin-top: 1rem;
-      font-size: 0.85rem;
-      color: #627d98;
+      padding: 14px 18px;
+      font-size: 0.88rem;
+      max-width: 460px;
       text-align: center;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* Bottom Timeline & Legend */
+    .hud-bottom {
+      left: 12px;
+      right: 12px;
+      bottom: 10px;
+      border-radius: 10px;
+      padding: 10px 14px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .timeline-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .playback-btns {
+      display: flex;
+      gap: 4px;
+    }
+
+    .playback-btns button {
+      width: 30px;
+      height: 28px;
+      border: 1px solid #cbd2d9;
+      border-radius: 6px;
+      background: #fff;
+      color: var(--ink);
+      cursor: pointer;
+      font-size: 0.75rem;
+    }
+
+    .playback-btns button:hover {
+      background: #f0f4f8;
+    }
+
+    .scrubber-wrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+
+    #step-slider {
+      width: 100%;
+      margin: 0;
+    }
+
+    .ticks {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.65rem;
+      color: #627d98;
+      margin-top: 2px;
+    }
+
+    .valid-time {
+      text-align: right;
+      min-width: 132px;
+    }
+
+    .valid-time strong {
+      display: block;
+      font-size: 0.88rem;
+      color: var(--accent);
+    }
+
+    .valid-time span {
+      font-size: 0.72rem;
+      color: var(--ink-muted);
+    }
+
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .legend-bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.7rem;
+      color: var(--ink-muted);
+    }
+
+    .legend-swatch {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .legend-swatch i {
+      display: block;
+      width: 28px;
+      height: 9px;
+      border-radius: 2px;
+      border: 1px solid rgba(16, 42, 67, 0.12);
+    }
+
+    .attribution {
+      font-size: 0.68rem;
+      color: #7b8794;
+    }
+
+    /* Cartographic City Labels with Crisp White Halo */
+    .city-label {
+      background: none;
+      border: none;
+      pointer-events: none;
+    }
+
+    .city-label span {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #243b53;
+      white-space: nowrap;
+      transform: translate(-50%, -50%);
+      text-shadow:
+        -1.2px -1.2px 0 #ffffff,
+         1.2px -1.2px 0 #ffffff,
+        -1.2px  1.2px 0 #ffffff,
+         1.2px  1.2px 0 #ffffff,
+         0px    0px   3px #ffffff;
+    }
+
+    .city-dot {
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #243b53;
+      box-shadow: 0 0 0 1px #ffffff;
+    }
+
+    @media (max-width: 720px) {
+      .hud-top {
+        padding: 8px 10px;
+      }
+      .valid-time {
+        min-width: 100px;
+      }
+      .legend-swatch i {
+        width: 18px;
+      }
+      .readout {
+        top: auto;
+        bottom: 126px;
+        right: 12px;
+      }
     }
   </style>
 </head>
 <body>
-  <div class="card">
-    <img src="latest_snowfall.png" alt="Latest ECMWF AIFS 72-Hour Accumulated Snowfall Map" />
-  </div>
-  <footer>
-    Automatically updated every 6 hours via GitHub Actions using ECMWF AIFS Open Data.
+  <div id="map" role="application" aria-label="AIFS Winter Weather Viewer interactive snowfall map"></div>
+
+  <!-- Top Header & Cycle/Product Bar -->
+  <header class="hud hud-top">
+    <div class="brand">
+      <h1>AIFS Winter Weather Viewer</h1>
+      <span id="run-meta" class="meta">Loading manifest…</span>
+    </div>
+
+    <div class="controls-row">
+      <div class="control-group">
+        <label for="cycle-select">Cycle</label>
+        <select id="cycle-select"></select>
+      </div>
+
+      <div class="control-group">
+        <label for="product-select">Field</label>
+        <select id="product-select">
+          <option value="snow_cum_ptype">Accum. Snow (P-Type)</option>
+          <option value="snow_6h_ptype">6-Hr Snow (P-Type)</option>
+          <option value="snow_cum_native">Accum. Snow (AIFS sf)</option>
+          <option value="snow_6h_native">6-Hr Snow (AIFS sf)</option>
+          <option value="ptype">6-Hr Precip Type</option>
+        </select>
+      </div>
+
+      <div class="control-group">
+        <label for="opacity-range">Opacity</label>
+        <input id="opacity-range" type="range" min="0.2" max="1" step="0.05" value="0.82" />
+      </div>
+
+      <details class="layers-menu">
+        <summary>Layers</summary>
+        <div class="layers-panel">
+          <label><input type="checkbox" id="toggle-counties" checked /> US Counties</label>
+          <label><input type="checkbox" id="toggle-states" checked /> States &amp; Provinces</label>
+          <label><input type="checkbox" id="toggle-lakes" checked /> Lakes &amp; Coastlines</label>
+          <label><input type="checkbox" id="toggle-borders" checked /> International Borders</label>
+          <label><input type="checkbox" id="toggle-cities" checked /> City Labels</label>
+        </div>
+      </details>
+    </div>
+  </header>
+
+  <!-- Hover Readout -->
+  <div id="readout" class="hud readout hidden"></div>
+
+  <!-- Empty / Status Banner -->
+  <div id="status-banner" class="hud status-banner hidden"></div>
+
+  <!-- Bottom Timeline Scrubber & Legend -->
+  <footer class="hud hud-bottom">
+    <div class="timeline-row">
+      <div class="playback-btns">
+        <button id="btn-prev" type="button" title="Previous 6h step (Left Arrow)">&#9664;</button>
+        <button id="btn-play" type="button" title="Play / Pause (Space)">&#9654;</button>
+        <button id="btn-next" type="button" title="Next 6h step (Right Arrow)">&#9654;&#124;</button>
+      </div>
+
+      <div class="scrubber-wrap">
+        <input
+          id="step-slider"
+          type="range"
+          min="0"
+          max="39"
+          step="1"
+          value="39"
+          aria-label="Forecast lead time"
+        />
+        <div class="ticks">
+          <span>+6h</span>
+          <span>+48h</span>
+          <span>+96h</span>
+          <span>+144h</span>
+          <span>+192h</span>
+          <span>+240h</span>
+        </div>
+      </div>
+
+      <div class="valid-time">
+        <strong id="step-label">F+240</strong>
+        <span id="valid-utc">—</span>
+      </div>
+    </div>
+
+    <div class="legend-row">
+      <div id="legend-bar" class="legend-bar"></div>
+      <div class="attribution">
+        Data: ECMWF Open Data (AIFS Single 0.25°, CC-BY-4.0) &bull;
+        Boundaries: Natural Earth &amp; US Census TopoJSON
+      </div>
+    </div>
   </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/fflate@0.8.4/umd/index.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+  <script>
+    /* global L, fflate, topojson */
+    (function () {
+      "use strict";
+
+      // -------------------------------------------------------------------------
+      // Cartographic Palette (NOAA/NWS-inspired perceptual blue->purple->magenta)
+      // -------------------------------------------------------------------------
+      const SNOW_CUM_SCALE = [
+        { min: 0.1,  label: "0.1", rgba: [225, 240, 250, 210] },
+        { min: 1.0,  label: "1",   rgba: [185, 220, 245, 225] },
+        { min: 2.0,  label: "2",   rgba: [127, 184, 232, 232] },
+        { min: 4.0,  label: "4",   rgba: [62,  142, 208, 238] },
+        { min: 6.0,  label: "6",   rgba: [30,   95, 166, 242] },
+        { min: 8.0,  label: "8",   rgba: [20,   58, 120, 245] },
+        { min: 12.0, label: "12",  rgba: [94,   60, 153, 245] },
+        { min: 18.0, label: "18",  rgba: [158,  42, 139, 245] },
+        { min: 24.0, label: "24",  rgba: [216,  75, 126, 248] },
+        { min: 36.0, label: "36+", rgba: [107,  15,  59, 250] },
+      ];
+
+      const SNOW_6H_SCALE = [
+        { min: 0.1,  label: "0.1", rgba: [225, 240, 250, 210] },
+        { min: 0.5,  label: "0.5", rgba: [185, 220, 245, 225] },
+        { min: 1.0,  label: "1",   rgba: [127, 184, 232, 232] },
+        { min: 2.0,  label: "2",   rgba: [62,  142, 208, 238] },
+        { min: 3.0,  label: "3",   rgba: [30,   95, 166, 242] },
+        { min: 4.0,  label: "4",   rgba: [94,   60, 153, 245] },
+        { min: 6.0,  label: "6",   rgba: [158,  42, 139, 245] },
+        { min: 8.0,  label: "8+",  rgba: [216,  75, 126, 248] },
+      ];
+
+      const PTYPE_LABELS = { 0: "None/Trace", 1: "Rain", 2: "Mix/Sleet", 3: "Snow" };
+      const PTYPE_RGBA = {
+        1: [74, 158, 107, 185],  // Rain: muted emerald
+        2: [217, 119, 54, 215],  // Mix: amber-terracotta
+        3: [37, 99, 235, 220],   // Snow: cobalt blue
+      };
+
+      // Verified CDN URLs for Natural Earth & US Census TopoJSON/GeoJSON boundaries
+      const BOUNDARY_URLS = {
+        worldCountries: "https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json",
+        usStates: "https://cdn.jsdelivr.net/npm/us-atlas@3.0.1/states-10m.json",
+        usCounties: "https://cdn.jsdelivr.net/npm/us-atlas@3.0.1/counties-10m.json",
+        lakes: "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_lakes.geojson",
+        coastline: "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_coastline.geojson",
+        admin1Lines: "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_1_states_provinces_lines.geojson",
+      };
+
+      // Tiered cities (tier 1: zoom >= 3, tier 2: zoom >= 5, tier 3: zoom >= 7)
+      const CITIES = [
+        ["New York", 40.71, -74.01, 1], ["Boston", 42.36, -71.06, 1],
+        ["Chicago", 41.88, -87.63, 1], ["Seattle", 47.61, -122.33, 1],
+        ["Denver", 39.74, -104.99, 1], ["Minneapolis", 44.98, -93.27, 1],
+        ["Dallas", 32.78, -96.80, 1], ["Atlanta", 33.75, -84.39, 1],
+        ["Toronto", 43.65, -79.38, 1], ["Montreal", 45.50, -73.57, 1],
+        ["Los Angeles", 34.05, -118.24, 1], ["Miami", 25.76, -80.19, 1],
+        ["Washington", 38.91, -77.04, 2], ["Philadelphia", 39.95, -75.17, 2],
+        ["Detroit", 42.33, -83.05, 2], ["Buffalo", 42.89, -78.88, 2],
+        ["Portland, ME", 43.66, -70.26, 2], ["Burlington", 44.48, -73.21, 2],
+        ["Albany", 42.65, -73.76, 2], ["Pittsburgh", 40.44, -80.00, 2],
+        ["Salt Lake City", 40.76, -111.89, 2], ["Kansas City", 39.10, -94.58, 2],
+        ["Omaha", 41.26, -95.93, 2], ["St. Louis", 38.63, -90.20, 2],
+        ["Quebec City", 46.81, -71.21, 2], ["Halifax", 44.65, -63.57, 2],
+        ["Bangor", 44.80, -68.78, 3], ["Concord", 43.21, -71.54, 3],
+        ["Syracuse", 43.05, -76.15, 3], ["Cleveland", 41.50, -81.69, 3],
+        ["Duluth", 46.79, -92.10, 3], ["Fargo", 46.88, -96.79, 3],
+      ];
+
+      // -------------------------------------------------------------------------
+      // State
+      // -------------------------------------------------------------------------
+      const state = {
+        manifest: null,
+        cycle: null,
+        stepIdx: 0,
+        product: "snow_cum_ptype",
+        opacity: 0.82,
+        playing: false,
+        playTimer: null,
+        cache: new Map(), // `${cycleId}:${stepH}` -> decoded frame
+        currentFrame: null,
+        boundaryLayers: {},
+        cityMarkers: [],
+      };
+
+      // DOM refs
+      const elCycle = document.getElementById("cycle-select");
+      const elProduct = document.getElementById("product-select");
+      const elOpacity = document.getElementById("opacity-range");
+      const elSlider = document.getElementById("step-slider");
+      const elStepLabel = document.getElementById("step-label");
+      const elValidUtc = document.getElementById("valid-utc");
+      const elRunMeta = document.getElementById("run-meta");
+      const elReadout = document.getElementById("readout");
+      const elBanner = document.getElementById("status-banner");
+      const elLegend = document.getElementById("legend-bar");
+      const elPlayBtn = document.getElementById("btn-play");
+
+      // -------------------------------------------------------------------------
+      // Leaflet Map Setup with Cartographic Pane Hierarchy
+      // -------------------------------------------------------------------------
+      const map = L.map("map", {
+        center: [41.5, -88.0],
+        zoom: 5,
+        minZoom: 3,
+        maxZoom: 11,
+        worldCopyJump: false,
+        preferCanvas: true,
+        zoomControl: true,
+      });
+
+      // Explicit z-index panes for textbook figure-ground separation
+      const panes = [
+        ["baseLandPane", 200],
+        ["snowOverlayPane", 250],
+        ["lakesPane", 310],
+        ["countiesPane", 320],
+        ["coastPane", 330],
+        ["statesPane", 340],
+        ["bordersPane", 350],
+        ["citiesPane", 380],
+      ];
+      panes.forEach(([name, z]) => {
+        const p = map.createPane(name);
+        p.style.zIndex = String(z);
+        if (name !== "baseLandPane") p.style.pointerEvents = "none";
+      });
+
+      // -------------------------------------------------------------------------
+      // Custom Web Mercator <-> Lat/Lon Bilinear Canvas Overlay Layer
+      // -------------------------------------------------------------------------
+      const GridCanvasLayer = L.Layer.extend({
+        onAdd(m) {
+          this._map = m;
+          this._canvas = L.DomUtil.create("canvas", "aifs-grid-canvas");
+          this._canvas.style.position = "absolute";
+          this._canvas.style.pointerEvents = "none";
+          m.getPane("snowOverlayPane").appendChild(this._canvas);
+          m.on("moveend zoomend resize", this._draw, this);
+          this._draw();
+        },
+        onRemove(m) {
+          m.off("moveend zoomend resize", this._draw, this);
+          if (this._canvas && this._canvas.parentNode) {
+            this._canvas.parentNode.removeChild(this._canvas);
+          }
+        },
+        redraw() {
+          this._draw();
+        },
+        _draw() {
+          if (!this._map || !this._canvas) return;
+          const size = this._map.getSize();
+          const topLeft = this._map.containerPointToLayerPoint([0, 0]);
+          L.DomUtil.setPosition(this._canvas, topLeft);
+
+          // Render at slightly reduced scale on high-DPI mobile screens for 60 FPS
+          const scale = Math.min(window.devicePixelRatio || 1, 1.0);
+          const w = Math.max(1, Math.round(size.x * scale));
+          const h = Math.max(1, Math.round(size.y * scale));
+          if (this._canvas.width !== w || this._canvas.height !== h) {
+            this._canvas.width = w;
+            this._canvas.height = h;
+          }
+          this._canvas.style.width = `${size.x}px`;
+          this._canvas.style.height = `${size.y}px`;
+          this._canvas.style.opacity = String(state.opacity);
+
+          const ctx = this._canvas.getContext("2d");
+          ctx.clearRect(0, 0, w, h);
+
+          const frame = state.currentFrame;
+          const cycle = state.cycle;
+          if (!frame || !cycle) return;
+
+          const arr = frame.arrays[state.product];
+          if (!arr) return;
+
+          const g = cycle.grid;
+          const nx = g.nx;
+          const ny = g.ny;
+          const invDx = 1.0 / g.dx;
+          const invDy = 1.0 / g.dy;
+          const isPtype = state.product === "ptype";
+          const ramp = state.product.includes("6h") ? SNOW_6H_SCALE : SNOW_CUM_SCALE;
+
+          const img = ctx.createImageData(w, h);
+          const data = img.data;
+
+          const zoom = this._map.getZoom();
+          const worldSize = 256 * Math.pow(2, zoom);
+          const pixelOrigin = this._map.getPixelOrigin();
+          const pxOriginX = pixelOrigin.x + topLeft.x;
+          const pxOriginY = pixelOrigin.y + topLeft.y;
+          const invScale = 1.0 / scale;
+
+          for (let py = 0; py < h; py++) {
+            const wy = pxOriginY + py * invScale;
+            const yNorm = 0.5 - wy / worldSize;
+            const lat = (Math.atan(Math.sinh(2.0 * Math.PI * yNorm)) * 180.0) / Math.PI;
+            if (lat > g.lat_max || lat < g.lat_min) continue;
+
+            const fy = (g.lat_max - lat) * invDy;
+            const y0 = Math.floor(fy);
+            if (y0 < 0 || y0 >= ny) continue;
+            const y1 = Math.min(ny - 1, y0 + 1);
+            const ty = fy - y0;
+
+            for (let px = 0; px < w; px++) {
+              const wx = pxOriginX + px * invScale;
+              const lon = (wx / worldSize) * 360.0 - 180.0;
+              if (lon < g.lon_min || lon > g.lon_max) continue;
+
+              const fx = (lon - g.lon_min) * invDx;
+              const x0 = Math.floor(fx);
+              if (x0 < 0 || x0 >= nx) continue;
+              const x1 = Math.min(nx - 1, x0 + 1);
+              const tx = fx - x0;
+
+              let rgba = null;
+              if (isPtype) {
+                const ry = Math.round(fy);
+                const rx = Math.round(fx);
+                if (ry >= 0 && ry < ny && rx >= 0 && rx < nx) {
+                  const code = arr[ry * nx + rx];
+                  rgba = PTYPE_RGBA[code] || null;
+                }
+              } else {
+                const i00 = y0 * nx + x0;
+                const i01 = y0 * nx + x1;
+                const i10 = y1 * nx + x0;
+                const i11 = y1 * nx + x1;
+                const v0 = arr[i00] * (1 - tx) + arr[i01] * tx;
+                const v1 = arr[i10] * (1 - tx) + arr[i11] * tx;
+                const val = v0 * (1 - ty) + v1 * ty;
+                if (val >= ramp[0].min) {
+                  rgba = ramp[0].rgba;
+                  for (let k = ramp.length - 1; k >= 0; k--) {
+                    if (val >= ramp[k].min) {
+                      rgba = ramp[k].rgba;
+                      break;
+                    }
+                  }
+                }
+              }
+
+              if (rgba) {
+                const off = (py * w + px) * 4;
+                data[off] = rgba[0];
+                data[off + 1] = rgba[1];
+                data[off + 2] = rgba[2];
+                data[off + 3] = rgba[3];
+              }
+            }
+          }
+          ctx.putImageData(img, 0, 0);
+
+        },
+      });
+
+      const gridLayer = new GridCanvasLayer().addTo(map);
+
+      // -------------------------------------------------------------------------
+      // Vector Administrative Boundaries & Scale-Dependent Styling
+      // -------------------------------------------------------------------------
+      async function loadBoundaries() {
+        try {
+          const [worldTopo, statesTopo, countiesTopo] = await Promise.all([
+            fetch(BOUNDARY_URLS.worldCountries).then((r) => r.json()),
+            fetch(BOUNDARY_URLS.usStates).then((r) => r.json()),
+            fetch(BOUNDARY_URLS.usCounties).then((r) => r.json()),
+          ]);
+
+          // Land fill (muted #F7F8FA)
+          const landGeo = topojson.feature(worldTopo, worldTopo.objects.countries);
+          state.boundaryLayers.land = L.geoJSON(landGeo, {
+            pane: "baseLandPane",
+            interactive: false,
+            style: {
+              fillColor: "#f7f8fa",
+              fillOpacity: 1,
+              stroke: false,
+            },
+          }).addTo(map);
+
+          // International borders (single-stroked mesh)
+          const intlMesh = topojson.mesh(
+            worldTopo,
+            worldTopo.objects.countries,
+            (a, b) => a !== b
+          );
+          state.boundaryLayers.borders = L.geoJSON(intlMesh, {
+            pane: "bordersPane",
+            interactive: false,
+            style: { color: "#1f2933", weight: 1.35, opacity: 0.9 },
+          }).addTo(map);
+
+          // US state interior mesh (single-stroked)
+          const usStateMesh = topojson.mesh(
+            statesTopo,
+            statesTopo.objects.states,
+            (a, b) => a !== b
+          );
+          state.boundaryLayers.statesUs = L.geoJSON(usStateMesh, {
+            pane: "statesPane",
+            interactive: false,
+            style: { color: "#4a5568", weight: 0.9, opacity: 0.85 },
+          }).addTo(map);
+
+          // US counties mesh (subtle; zoom-dependent visibility)
+          const countyMesh = topojson.mesh(
+            countiesTopo,
+            countiesTopo.objects.counties,
+            (a, b) => a !== b
+          );
+          state.boundaryLayers.counties = L.geoJSON(countyMesh, {
+            pane: "countiesPane",
+            interactive: false,
+            style: { color: "#8a96a3", weight: 0.4, opacity: 0.45 },
+          }).addTo(map);
+
+          updateZoomHierarchy();
+        } catch (err) {
+          console.warn("Could not load TopoJSON base boundaries:", err);
+        }
+
+        // Natural Earth lakes, coastlines, and global admin-1 lines (Canada provinces etc.)
+        try {
+          const [lakesGeo, coastGeo, admin1Geo] = await Promise.all([
+            fetch(BOUNDARY_URLS.lakes).then((r) => r.json()),
+            fetch(BOUNDARY_URLS.coastline).then((r) => r.json()),
+            fetch(BOUNDARY_URLS.admin1Lines).then((r) => r.json()),
+          ]);
+
+          state.boundaryLayers.lakes = L.geoJSON(lakesGeo, {
+            pane: "lakesPane",
+            interactive: false,
+            style: {
+              fillColor: "#e3edf2",
+              fillOpacity: 0.25, // Keeps lake-effect snow visible while defining water
+              color: "#5d7d92",
+              weight: 0.7,
+              opacity: 0.9,
+            },
+          }).addTo(map);
+
+          state.boundaryLayers.coast = L.geoJSON(coastGeo, {
+            pane: "coastPane",
+            interactive: false,
+            style: { color: "#5d7d92", weight: 0.8, opacity: 0.9 },
+          }).addTo(map);
+
+          state.boundaryLayers.admin1 = L.geoJSON(admin1Geo, {
+            pane: "statesPane",
+            interactive: false,
+            style: { color: "#4a5568", weight: 0.75, opacity: 0.75 },
+          }).addTo(map);
+
+          updateZoomHierarchy();
+        } catch (err) {
+          console.warn("Could not load Natural Earth supplemental GeoJSON:", err);
+        }
+
+        // Tiered city markers with white halo text masks
+        CITIES.forEach(([name, lat, lon, tier]) => {
+          const marker = L.marker([lat, lon], {
+            pane: "citiesPane",
+            interactive: false,
+            icon: L.divIcon({
+              className: "city-label",
+              iconSize: [0, 0],
+              html: `<span><b class="city-dot"></b>${name}</span>`,
+            }),
+          });
+          marker._tier = tier;
+          state.cityMarkers.push(marker);
+        });
+        updateZoomHierarchy();
+      }
+
+      function updateZoomHierarchy() {
+        const z = map.getZoom();
+        const showCounties = document.getElementById("toggle-counties").checked;
+        const showStates = document.getElementById("toggle-states").checked;
+        const showLakes = document.getElementById("toggle-lakes").checked;
+        const showBorders = document.getElementById("toggle-borders").checked;
+        const showCities = document.getElementById("toggle-cities").checked;
+
+        if (state.boundaryLayers.counties) {
+          if (showCounties && z >= 5) {
+            if (!map.hasLayer(state.boundaryLayers.counties)) map.addLayer(state.boundaryLayers.counties);
+            const w = z >= 8 ? 0.75 : z >= 7 ? 0.55 : 0.35;
+            const op = z >= 7 ? 0.65 : z >= 6 ? 0.45 : 0.28;
+            state.boundaryLayers.counties.setStyle({ weight: w, opacity: op });
+          } else {
+            if (map.hasLayer(state.boundaryLayers.counties)) map.removeLayer(state.boundaryLayers.counties);
+          }
+        }
+
+        ["statesUs", "admin1"].forEach((k) => {
+          const layer = state.boundaryLayers[k];
+          if (!layer) return;
+          if (showStates) {
+            if (!map.hasLayer(layer)) map.addLayer(layer);
+            layer.setStyle({ weight: z >= 7 ? 1.25 : 0.85 });
+          } else if (map.hasLayer(layer)) {
+            map.removeLayer(layer);
+          }
+        });
+
+        ["lakes", "coast"].forEach((k) => {
+          const layer = state.boundaryLayers[k];
+          if (!layer) return;
+          if (showLakes) {
+            if (!map.hasLayer(layer)) map.addLayer(layer);
+          } else if (map.hasLayer(layer)) {
+            map.removeLayer(layer);
+          }
+        });
+
+        if (state.boundaryLayers.borders) {
+          if (showBorders) {
+            if (!map.hasLayer(state.boundaryLayers.borders)) map.addLayer(state.boundaryLayers.borders);
+            state.boundaryLayers.borders.setStyle({ weight: z >= 7 ? 1.8 : 1.3 });
+          } else if (map.hasLayer(state.boundaryLayers.borders)) {
+            map.removeLayer(state.boundaryLayers.borders);
+          }
+        }
+
+        state.cityMarkers.forEach((m) => {
+          const visible = showCities && (m._tier === 1 || (m._tier === 2 && z >= 5) || (m._tier === 3 && z >= 7));
+          if (visible && !map.hasLayer(m)) m.addTo(map);
+          if (!visible && map.hasLayer(m)) map.removeLayer(m);
+        });
+      }
+
+      map.on("zoomend", updateZoomHierarchy);
+      ["toggle-counties", "toggle-states", "toggle-lakes", "toggle-borders", "toggle-cities"].forEach((id) => {
+        document.getElementById(id).addEventListener("change", updateZoomHierarchy);
+      });
+
+      // -------------------------------------------------------------------------
+      // Binary Zip Loading & Decoding (via fflate)
+      // -------------------------------------------------------------------------
+      async function loadStepFrame(cycle, stepH) {
+        const key = `${cycle.id}:${stepH}`;
+        if (state.cache.has(key)) return state.cache.get(key);
+
+        const url = cycle.files[String(stepH)];
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+        const zipBytes = new Uint8Array(await res.arrayBuffer());
+        const entries = fflate.unzipSync(zipBytes);
+
+        const headerStr = new TextDecoder("utf-8").decode(entries["header.json"]);
+        const header = JSON.parse(headerStr);
+        const arrays = {};
+
+        for (const [fieldName, meta] of Object.entries(header.fields)) {
+          const raw = entries[meta.file];
+          if (!raw) continue;
+          // Copy to aligned ArrayBuffer slice for safe TypedArray view
+          const copy = raw.slice().buffer;
+          arrays[fieldName] = meta.dtype === "uint8" ? new Uint8Array(copy) : new Float32Array(copy);
+        }
+
+        const frame = { header, arrays };
+        state.cache.set(key, frame);
+        return frame;
+      }
+
+      function renderLegend() {
+        elLegend.innerHTML = "";
+        if (state.product === "ptype") {
+          [
+            { label: "Rain", rgba: PTYPE_RGBA[1] },
+            { label: "Mix/Sleet", rgba: PTYPE_RGBA[2] },
+            { label: "Snow", rgba: PTYPE_RGBA[3] },
+          ].forEach((item) => {
+            const s = document.createElement("span");
+            s.className = "legend-swatch";
+            const [r, g, b] = item.rgba;
+            s.innerHTML = `<i style="background:rgb(${r},${g},${b})"></i><span>${item.label}</span>`;
+            elLegend.appendChild(s);
+          });
+          return;
+        }
+
+        const ramp = state.product.includes("6h") ? SNOW_6H_SCALE : SNOW_CUM_SCALE;
+        const unitTag = document.createElement("strong");
+        unitTag.textContent = state.product.includes("6h") ? "6h (in):" : "Accum (in):";
+        unitTag.style.marginRight = "4px";
+        elLegend.appendChild(unitTag);
+
+        ramp.forEach((bin) => {
+          const s = document.createElement("span");
+          s.className = "legend-swatch";
+          const [r, g, b] = bin.rgba;
+          s.innerHTML = `<i style="background:rgb(${r},${g},${b})"></i><span>${bin.label}</span>`;
+          elLegend.appendChild(s);
+        });
+      }
+
+      function fmtUtc(iso) {
+        const d = new Date(iso);
+        return d.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+      }
+
+      async function selectStep(idx) {
+        const cycle = state.cycle;
+        if (!cycle) return;
+        const clamped = Math.max(0, Math.min(cycle.steps.length - 1, idx));
+        state.stepIdx = clamped;
+        elSlider.value = String(clamped);
+
+        const stepH = cycle.steps[clamped];
+        elStepLabel.textContent = `F+${String(stepH).padStart(3, "0")}`;
+
+        try {
+          const frame = await loadStepFrame(cycle, stepH);
+          if (state.cycle.id !== cycle.id || state.stepIdx !== clamped) return; // stale guard
+          state.currentFrame = frame;
+          elBanner.classList.add("hidden");
+          elValidUtc.textContent = fmtUtc(frame.header.valid_time_utc);
+          gridLayer.redraw();
+        } catch (err) {
+          showBanner(`Failed to load F+${stepH}h: ${err.message}`);
+        }
+      }
+
+      function selectCycle(cycleId) {
+        const found = state.manifest.cycles.find((c) => c.id === cycleId);
+        if (!found) return;
+        state.cycle = found;
+        state.currentFrame = null;
+
+        // Toggle native sf options based on availability
+        Array.from(elProduct.options).forEach((opt) => {
+          if (opt.value.includes("native")) {
+            opt.disabled = !found.has_native_sf;
+          }
+        });
+        if (!found.has_native_sf && state.product.includes("native")) {
+          state.product = "snow_cum_ptype";
+          elProduct.value = state.product;
+        }
+
+        elSlider.max = String(found.steps.length - 1);
+        const demoBadge = found.source_channel === "synthetic-demo" ? " [DEMO DATA]" : "";
+        elRunMeta.textContent =
+          `${found.cycle} Init: ${fmtUtc(found.init_time_utc)} • ${found.resolution} • ` +
+          `Steps 6–${found.steps[found.steps.length - 1]}h${demoBadge}`;
+
+        const g = found.grid;
+        if (!state._fittedOnce) {
+          map.fitBounds([
+            [Math.max(24, g.lat_min), Math.max(-125, g.lon_min)],
+            [Math.min(52, g.lat_max), Math.min(-65, g.lon_max)],
+          ], { padding: [36, 70] });
+          state._fittedOnce = true;
+        }
+
+        // Start on final F+240 step for cumulative overview, keep index otherwise
+        const targetIdx = state.product.includes("cum") ? found.steps.length - 1 : state.stepIdx;
+        renderLegend();
+        selectStep(targetIdx);
+      }
+
+      function showBanner(msg) {
+        elBanner.textContent = msg;
+        elBanner.classList.remove("hidden");
+      }
+
+      // -------------------------------------------------------------------------
+      // Hover Readout Inspector (reads unpacked binary arrays directly)
+      // -------------------------------------------------------------------------
+      map.on("mousemove", (e) => {
+        const frame = state.currentFrame;
+        const cycle = state.cycle;
+        if (!frame || !cycle) {
+          elReadout.classList.add("hidden");
+          return;
+        }
+        const g = cycle.grid;
+        const { lat, lng: lon } = e.latlng;
+        if (lat < g.lat_min || lat > g.lat_max || lon < g.lon_min || lon > g.lon_max) {
+          elReadout.classList.add("hidden");
+          return;
+        }
+
+        const r = Math.min(g.ny - 1, Math.max(0, Math.round((g.lat_max - lat) / g.dy)));
+        const c = Math.min(g.nx - 1, Math.max(0, Math.round((lon - g.lon_min) / g.dx)));
+        const i = r * g.nx + c;
+
+        const a = frame.arrays;
+        const cumP = a.snow_cum_ptype ? a.snow_cum_ptype[i].toFixed(2) : "—";
+        const s6P = a.snow_6h_ptype ? a.snow_6h_ptype[i].toFixed(2) : "—";
+        const cumN = a.snow_cum_native ? a.snow_cum_native[i].toFixed(2) : null;
+        const t2mC = a.t2m_c ? a.t2m_c[i] : null;
+        const t2mF = t2mC !== null ? ((t2mC * 9) / 5 + 32).toFixed(1) : "—";
+        const pCode = a.ptype ? a.ptype[i] : 0;
+
+        elReadout.innerHTML =
+          `<strong>${lat.toFixed(2)}°N, ${Math.abs(lon).toFixed(2)}°${lon < 0 ? "W" : "E"}</strong><br>` +
+          `Accum (P-Type): <strong>${cumP}"</strong> (${s6P}" 6h)<br>` +
+          (cumN !== null ? `Accum (AIFS sf): <strong>${cumN}"</strong><br>` : "") +
+          `2m Temp: ${t2mC !== null ? t2mC.toFixed(1) : "—"}°C (${t2mF}°F)<br>` +
+          `P-Type (6h): ${PTYPE_LABELS[pCode] || "—"}`;
+        elReadout.classList.remove("hidden");
+      });
+
+      map.on("mouseout", () => elReadout.classList.add("hidden"));
+
+      // -------------------------------------------------------------------------
+      // Controls & Playback
+      // -------------------------------------------------------------------------
+      function stopPlay() {
+        state.playing = false;
+        elPlayBtn.innerHTML = "&#9654;";
+        if (state.playTimer) {
+          clearInterval(state.playTimer);
+          state.playTimer = null;
+        }
+      }
+
+      function togglePlay() {
+        if (state.playing) {
+          stopPlay();
+          return;
+        }
+        state.playing = true;
+        elPlayBtn.innerHTML = "&#10074;&#10074;";
+        state.playTimer = setInterval(() => {
+          if (!state.cycle) return;
+          const next = (state.stepIdx + 1) % state.cycle.steps.length;
+          selectStep(next);
+        }, 380);
+      }
+
+      elCycle.addEventListener("change", () => {
+        stopPlay();
+        selectCycle(elCycle.value);
+      });
+
+      elProduct.addEventListener("change", () => {
+        state.product = elProduct.value;
+        renderLegend();
+        gridLayer.redraw();
+      });
+
+      elOpacity.addEventListener("input", () => {
+        state.opacity = parseFloat(elOpacity.value);
+        gridLayer.redraw();
+      });
+
+      elSlider.addEventListener("input", () => {
+        stopPlay();
+        selectStep(parseInt(elSlider.value, 10));
+      });
+
+      document.getElementById("btn-prev").addEventListener("click", () => {
+        stopPlay();
+        selectStep(state.stepIdx - 1);
+      });
+      document.getElementById("btn-next").addEventListener("click", () => {
+        stopPlay();
+        selectStep(state.stepIdx + 1);
+      });
+      elPlayBtn.addEventListener("click", togglePlay);
+
+      document.addEventListener("keydown", (e) => {
+        if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+        if (e.code === "Space") {
+          e.preventDefault();
+          togglePlay();
+        } else if (e.code === "ArrowRight") {
+          stopPlay();
+          selectStep(state.stepIdx + 1);
+        } else if (e.code === "ArrowLeft") {
+          stopPlay();
+          selectStep(state.stepIdx - 1);
+        }
+      });
+
+      // -------------------------------------------------------------------------
+      // Boot
+      // -------------------------------------------------------------------------
+      async function init() {
+        renderLegend();
+        loadBoundaries();
+
+        try {
+          const resp = await fetch("data/manifest.json", { cache: "no-store" });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const manifest = await resp.json();
+          state.manifest = manifest;
+
+          if (!manifest.cycles || manifest.cycles.length === 0) {
+            elRunMeta.textContent = "Awaiting first forecast fetch";
+            showBanner(
+              "No forecast cycles found yet in data/manifest.json. " +
+              "Run the GitHub Actions workflow (or execute `python scripts/generate_demo_data.py` locally to test)."
+            );
+            return;
+          }
+
+          elCycle.innerHTML = "";
+          manifest.cycles.forEach((c) => {
+            const opt = document.createElement("option");
+            opt.value = c.id;
+            opt.textContent = `${c.cycle} — ${c.init_time_utc.slice(0, 10)}`;
+            elCycle.appendChild(opt);
+          });
+
+          selectCycle(manifest.cycles[0].id);
+        } catch (err) {
+          elRunMeta.textContent = "Offline / manifest error";
+          showBanner(`Could not load data/manifest.json (${err.message}). Serve this directory via HTTP (e.g. python -m http.server).`);
+        }
+      }
+
+      init();
+    })();
+  </script>
 </body>
 </html>
