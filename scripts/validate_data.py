@@ -59,9 +59,11 @@ def validate_cycle(c,docs,override_dir=None,expected_steps=None):
 
 def main():
     ap=argparse.ArgumentParser();ap.add_argument("--docs-dir",default="docs");ap.add_argument("--allow-legacy",action="store_true")
+    ap.add_argument("--latest-only",action="store_true",help="Require exactly one published cycle")
     args=ap.parse_args();docs=Path(args.docs_dir)
     m=json.loads((docs/"data/manifest.json").read_text())
     assert m["cycles"],"No forecast cycles"
+    if args.latest_only and len(m["cycles"])!=1: raise ValueError("Expected exactly one latest forecast cycle")
     ids=set(); count=0
     for c in m["cycles"]:
         if c["id"] in ids: raise ValueError("Duplicate cycle")

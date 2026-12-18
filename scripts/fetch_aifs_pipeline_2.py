@@ -29,9 +29,8 @@ STEPS = list(range(6, 246, 6))
 LEVELS = (1000,925,850,700,600,500,400,300,250,200)
 OMEGA_LEVELS = (925,850,700,600,500,400)
 SCHEMA_VERSION = 7
-# Fingerprint generation source so a source edit cannot silently reuse stale
-# data under the same cycle ID. Deliberately conservative: pipeline edits
-# (even non-scientific ones) can trigger regeneration.
+# Record exact generation-source provenance in new outputs. An infrastructure
+# edit does NOT invalidate already complete and readable forecast cycles.
 ALGORITHM_VERSION = "birk2021-terrain-1+" + hashlib.sha256(
     Path(__file__).read_bytes() + Path(__file__).with_name("winter_physics.py").read_bytes()
 ).hexdigest()[:12]
@@ -181,37 +180,28 @@ def find_index_record(records: List[dict], spec: dict) -> Optional[dict]:
     return None
 
 
-def candidate_runs(
-    now_utc: dt.datetime,
-    forced_cycle: Optional[int] = None,
-    forced_date: Optional[str] = None,
-    lookback_runs: int = 6,
-) -> List[dt.datetime]:
-    if forced_date and forced_cycle is not None:
-        d = dt.datetime.strptime(forced_date, "%Y-%m-%d").replace(
-            hour=forced_cycle, tzinfo=dt.timezone.utc
-        )
-        return [d]
-
-    base_hour = 12 if now_utc.hour >= 12 else 0
-    latest = now_utc.replace(hour=base_hour, minute=0, second=0, microsecond=0)
-    runs = []
-    cur = latest
-    while len(runs) < lookback_runs:
-        if forced_cycle is None or cur.hour == forced_cycle:
-            runs.append(cur)
-        cur -= dt.timedelta(hours=12)
-    return runs
+def candidate_runs(now_utc: dt.datetime, lookback_runs: int = 6) -> List[dt.datetime]:
+    """00Z/12Z candidates, newest first. No historical-cycle override."""
+    latest = now_utc.astimezone(dt.timezone.utc)
+    latest = latest.replace(hour=12 if latest.hour >= 12 else 0, minute=0, second=0, microsecond=0)
+    return [latest - dt.timedelta(hours=12*i) for i in range(lookback_runs)]
 
 
 def discover_latest_available_run(
     client: RateLimitedSession,
     now_utc: dt.datetime,
-    forced_cycle: Optional[int] = None,
-    forced_date: Optional[str] = None,
+    newer_than: Optional[dt.datetime] = None,
     final_step: int = 240,
-) -> Tuple[dt.datetime, str, str]:
-    runs = candidate_runs(now_utc, forced_cycle=forced_cycle, forced_date=forced_date)
+) -> Optional[Tuple[dt.datetime, str, str]]:
+    """Probe only candidates newer than the last validated cache, if any.
+
+    No GRIB downloads for discovery. None means no newer cycle is available;
+    with no usable cache a complete forecast must be discovered or we fail.
+    """
+    runs = [run for run in candidate_runs(now_utc) if newer_than is None or run > newer_than]
+    if not runs:
+        return None
+    received_response = False
     for run_dt in runs:
         for channel, base_url in MIRRORS:
             idx_url, _ = build_step_urls(base_url, run_dt, final_step)
@@ -221,10 +211,13 @@ def discover_latest_available_run(
             except RuntimeError as exc:
                 log.warning("Mirror %s error while probing: %s", channel, exc)
                 continue
+            received_response = True  # includes a definitive 404
             if resp is not None and resp.status_code == 200 and resp.text.strip():
-                log.info("Found complete run %s on %s", run_dt.strftime("%Y-%m-%d %HZ"), channel)
+                log.info("Found newest available run %s on %s", run_dt.strftime("%Y-%m-%d %HZ"), channel)
                 return run_dt, channel, base_url
-    raise RuntimeError("No complete AIFS Single 00Z/12Z cycle (through F+240h) found on any mirror.")
+    if newer_than is not None and received_response:
+        return None
+    raise RuntimeError("No complete newer AIFS Single cycle (through F+240h) reachable on any mirror.")
 
 
 def fetch_byte_range(
@@ -434,24 +427,77 @@ def atomic_json(path,payload):
     temp.replace(path)
 
 
-def valid_current(entry,docs):
-    if (entry.get("schema_version")!=SCHEMA_VERSION or entry.get("algorithm_version")!=ALGORITHM_VERSION
-            or entry.get("steps")!=STEPS):
-        return False
+def cycle_init(entry):
+    init=dt.datetime.fromisoformat(entry["init_time_utc"])
+    if init.tzinfo is None:
+        raise ValueError("Cycle init must have a timezone")
+    init=init.astimezone(dt.timezone.utc)
+    if (init.hour not in (0,12) or init.minute or init.second or init.microsecond
+            or entry["id"]!=init.strftime("%Y%m%d_%H")+"z"
+            or entry["cycle"]!=init.strftime("%H")+"Z"):
+        raise ValueError("Invalid cycle identity")
+    return init
+
+
+def valid_cached_cycle(entry,docs):
+    """Reuse complete supported forecasts even if their algorithm hash differs.
+
+    v4/v5 legacy state remains usable by the viewer; newly ingested cycles use
+    the current schema and physics. A corrupt/incomplete cache is not a hit.
+    """
     try:
+        cycle_init(entry)
+        if (entry.get("schema_version") not in (4,5,6,7)
+                or entry.get("steps")!=STEPS or entry.get("source_channel")=="synthetic-demo"):
+            return False
         from validate_data import validate_cycle
         validate_cycle(entry,docs)
         return True
-    except (OSError,ValueError,KeyError,zipfile.BadZipFile):
-        log.warning("Stored cycle %s is invalid; regenerate",entry.get("id"))
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,zipfile.BadZipFile) as exc:
+        log.warning("Stored cycle %s is not reusable: %s",entry.get("id"),exc)
         return False
 
 
-def generate_cycle(client,run_dt,channel,docs,manifest,keep,force=False,steps=STEPS):
+def latest_valid_cycle(manifest,docs):
+    candidates=[]
+    for entry in manifest["cycles"]:
+        try:
+            candidates.append((cycle_init(entry),entry))
+        except (ValueError,TypeError,AttributeError,KeyError) as exc:
+            log.warning("Ignoring malformed cached cycle: %s",exc)
+    for _,entry in sorted(candidates,key=lambda item:item[0],reverse=True):
+        if valid_cached_cycle(entry,docs):
+            return entry
+    return None
+
+
+def publish_single_cycle(docs,manifest,entry):
+    """Atomically point to one validated cycle, then prune unreferenced data.
+    Do not change a stable manifest timestamp/hash on a no-op build.
+    """
+    data=docs/"data"
+    if manifest.get("cycles")!=[entry] or not (data/"manifest.json").is_file():
+        new={"cycles":[entry],"updated_utc":dt.datetime.now(dt.timezone.utc).isoformat()}
+        atomic_json(data/"manifest.json",new)
+        manifest.clear(); manifest.update(new)
+    retained={Path(v).parts[1] for v in entry["files"].values()}
+    for path in data.iterdir():
+        if (path.is_dir() and not path.is_symlink()
+                and re.fullmatch(r"\d{8}_\d{2}z(?:-v\d+-.+)?",path.name)
+                and path.name not in retained):
+            shutil.rmtree(path)
+
+
+def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
     data=docs/"data"; data.mkdir(parents=True,exist_ok=True)
     cid=run_dt.strftime("%Y%m%d_%H")+"z"
-    if not force and any(e["id"]==cid and valid_current(e,docs) for e in manifest["cycles"]):
-        log.info("Current validated algorithm already published: %s",cid); return False
+    # Normal operation enters here only for one newer, complete candidate.
+    # Guard direct callers too: a validated same/newer cycle wins.
+    cached=latest_valid_cycle(manifest,docs)
+    if cached is not None and cycle_init(cached)>=run_dt:
+        log.info("Skipping %s: validated cycle %s already cached",cid,cached["id"])
+        publish_single_cycle(docs,manifest,cached)
+        return False
     stage=Path(tempfile.mkdtemp(prefix=".stage-",dir=data))
     try:
         before_bytes,before_requests=client.total_bytes,client.total_requests
@@ -528,57 +574,56 @@ def generate_cycle(client,run_dt,channel,docs,manifest,keep,force=False,steps=ST
         from validate_data import validate_cycle
         validate_cycle(entry,docs,override_dir=stage,expected_steps=list(steps))
         stage.rename(data/rev)
-        remaining=[e for e in manifest["cycles"] if e["id"]!=cid]+[entry]
-        selected=[]
-        for hour in ("00Z","12Z"):
-            selected+=sorted((e for e in remaining if e["cycle"]==hour),key=lambda e:e["init_time_utc"],reverse=True)[:keep]
-        new={"cycles":sorted(selected,key=lambda e:e["init_time_utc"],reverse=True),
-             "updated_utc":dt.datetime.now(dt.timezone.utc).isoformat()}
-        atomic_json(data/"manifest.json",new)
-        manifest.clear(); manifest.update(new)
-        # Only prune after publication. Never remove paths outside data.
-        retained={Path(v).parts[1] for e in selected for v in e["files"].values()}
-        for path in data.iterdir():
-            if path.is_dir() and re.fullmatch(r"\d{8}_\d{2}z(?:-v\d+-.+)?",path.name) and path.name not in retained:
-                shutil.rmtree(path)
+        publish_single_cycle(docs,manifest,entry)
         log.info("Published %s (%d archives, %.1f MB, %d requests)",cid,len(steps),total_bytes/1e6,entry["http_requests"])
         return True
     finally:
         if stage.exists(): shutil.rmtree(stage)
 
 
+def update_latest(client,now,docs,manifest,dry_run=False):
+    """Make at most one new cycle per invocation, never backfill older runs."""
+    cached=latest_valid_cycle(manifest,docs)
+    cutoff=cycle_init(cached) if cached is not None else None
+    if cached is not None:
+        log.info("Reusing validated cached cycle %s (schema %s); no duplicate GRIB ingestion",cached["id"],cached["schema_version"])
+        if not dry_run:
+            # Migrate an old two-cycle manifest before ingesting. On any failure
+            # the latest validated prior cycle remains the sole published entry.
+            publish_single_cycle(docs,manifest,cached)
+    run=discover_latest_available_run(client,now,newer_than=cutoff)
+    if run is None:
+        log.info("No newer complete AIFS cycle available. No GRIB data downloaded.")
+        return False
+    run_dt,channel,_=run
+    if dry_run:
+        log.info("Dry run: would fetch %s on %s",run_dt,channel)
+        return False
+    return generate_cycle(client,run_dt,channel,docs,manifest)
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--docs-dir",default="docs"); p.add_argument("--cycle",choices=["auto","00","12"],default="auto")
-    p.add_argument("--date"); p.add_argument("--min-interval",type=float,default=.35)
-    p.add_argument("--max-retries",type=int,default=5); p.add_argument("--keep-per-cycle",type=int,default=1)
-    p.add_argument("--force",action="store_true"); p.add_argument("--dry-run",action="store_true")
-    p.add_argument("--refresh-retained",action="store_true",help="Regenerate retained stale cycles if still available upstream")
+    p.add_argument("--docs-dir",default="docs")
+    p.add_argument("--cycle",choices=["auto"],default="auto",help="Latest available 00Z or 12Z only")
+    p.add_argument("--min-interval",type=float,default=.35)
+    p.add_argument("--max-retries",type=int,default=5)
+    p.add_argument("--dry-run",action="store_true")
+    p.add_argument("--cached-init",action="store_true",help="Print latest validated cached init (UTC) without any network use")
     args=p.parse_args()
-    if args.date and args.cycle=="auto": p.error("--date requires --cycle 00 or 12")
-    if args.keep_per_cycle<1 or args.min_interval<0: p.error("Invalid retention/throttle")
+    if args.min_interval<0: p.error("Invalid throttle")
+    docs=Path(args.docs_dir)
+    if args.cached_init:
+        try:
+            cached=latest_valid_cycle(load_manifest(docs/"data"/"manifest.json"),docs)
+        except (OSError,ValueError,KeyError,TypeError) as exc:
+            log.warning("Cannot inspect cached forecast: %s",exc)
+            cached=None
+        if cached is not None: print(cycle_init(cached).isoformat())
+        return
     if requests is None: p.error("Install requirements.txt")
-    docs=Path(args.docs_dir); manifest=load_manifest(docs/"data"/"manifest.json")
+    manifest=load_manifest(docs/"data"/"manifest.json")
     client=RateLimitedSession(min_interval_s=args.min_interval,max_retries=args.max_retries)
-    now=dt.datetime.now(dt.timezone.utc)
-    run,channel,_=discover_latest_available_run(client,now,None if args.cycle=="auto" else int(args.cycle),args.date)
-    if args.dry_run:
-        log.info("Dry run: %s %s",run,channel);return
-    generate_cycle(client,run,channel,docs,manifest,args.keep_per_cycle,args.force)
-    if args.refresh_retained:
-        # Keep both cycle labels populated, upgrading stale entries or obtaining
-        # the latest available cycle of a missing label. Preserve an old entry
-        # if none of that label's candidates remain on the open-data mirrors.
-        for hour in (0,12):
-            label=f"{hour:02d}Z"
-            entries=[e for e in manifest["cycles"] if e["cycle"]==label]
-            if entries and all(valid_current(e,docs) for e in entries):
-                continue
-            try:
-                run2,ch,_=discover_latest_available_run(client,now,hour)
-            except RuntimeError as exc:
-                log.warning("No complete %s available; retained legacy data remain labeled: %s",label,exc)
-                continue
-            generate_cycle(client,run2,ch,docs,manifest,args.keep_per_cycle)
+    update_latest(client,dt.datetime.now(dt.timezone.utc),docs,manifest,args.dry_run)
 
 if __name__=="__main__": main()
