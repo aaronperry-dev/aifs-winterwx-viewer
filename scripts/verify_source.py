@@ -15,7 +15,7 @@ REQUIRED = (
     'scripts/fetch_aifs_pipeline_2.py', 'scripts/validate_data.py',
     'scripts/generate_demo_data.py',
     'docs/.nojekyll', 'docs/index.html', 'docs/js/frame-codec.js',
-    'docs/js/frame-worker.js', 'docs/vendor/leaflet.css',
+    'docs/js/frame-worker.js', 'docs/js/map-annotations.js', 'docs/vendor/leaflet.css',
     'docs/vendor/leaflet.js', 'docs/vendor/fflate.js', 'docs/vendor/topojson-client.js',
     *('docs/vendor/images/' + name for name in (
         'marker-icon.png', 'marker-icon-2x.png', 'marker-shadow.png',
@@ -36,7 +36,7 @@ def check_source():
             errors.append(f'Empty file: {name}')
     # A legacy file with the right filename is not a complete upgrade.
     markers = {
-        'docs/index.html': ('6-Hour Precip Rate & Ending Type', 'js/frame-codec.js', 'vendor/leaflet.js'),
+        'docs/index.html': ('6-Hour Precip Rate & Ending Type', 'js/frame-codec.js', 'js/map-annotations.js', 'map-info-dock', 'vendor/leaflet.js'),
         'scripts/fetch_aifs_pipeline_2.py': ('from winter_physics import', 'SCHEMA_VERSION = 7', 'def update_latest('),
         '.github/workflows/update_aifs_2.yml': ('--latest-only', 'Fetch only the newest uncached AIFS cycle'),
     }
@@ -45,7 +45,7 @@ def check_source():
         if p.is_file():
             content = p.read_text(encoding='utf-8')
             if any(token not in content for token in tokens):
-                errors.append(f'Outdated or incompatible file: {name} (expected v7.2 source)')
+                errors.append(f'Outdated or incompatible file: {name} (expected v7.3 source)')
     for fixture, count in [('tests/fixtures', 1), ('tests/fixtures/legacy', 2)]:
         path = ROOT / fixture / 'data/manifest.json'
         try:
@@ -67,7 +67,7 @@ if __name__ == '__main__':
     if errors:
         for error in errors:
             print(f'::error::{error}')
-        print('Incomplete v7.2 checkout. Extract the complete v7.2 source ZIP into the repository root, '
+        print('Incomplete v7.3 checkout. Extract the complete v7.3 source ZIP into the repository root, '
               'preserve directories and hidden files, then commit and push all source files together.')
         raise SystemExit(1)
     print('Source preflight passed: v7 viewer, pipeline, local assets and all test fixtures present.')
