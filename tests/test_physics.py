@@ -100,13 +100,13 @@ class IngestionTests(unittest.TestCase):
             def get(self,url,allow_404=False):return None
         with self.assertRaises(RuntimeError) as cm:pipeline.read_step(Fake(),dt.datetime(2026,12,18,12,tzinfo=dt.timezone.utc),6,"ecmwf")
         self.assertIn("all mirrors",str(cm.exception))
-    def test_manifest_invalidates_legacy(self):
-        self.assertFalse(pipeline.valid_current({"schema_version":5},Path(".")))
+    def test_incomplete_manifest_not_reusable(self):
+        self.assertFalse(pipeline.valid_cached_cycle({"schema_version":5},Path(".")))
     def test_fixture_integrity(self):
-        root=Path(__file__).parent/"fixtures"
-        m=json.loads((root/"data/manifest.json").read_text())
-        for c in m["cycles"]:
-            self.assertGreater(validate_cycle(c,root,expected_steps=c["steps"]),0)
+        for root in (Path(__file__).parent/"fixtures", Path(__file__).parent/"fixtures/legacy"):
+            m=json.loads((root/"data/manifest.json").read_text())
+            for c in m["cycles"]:
+                self.assertGreater(validate_cycle(c,root,expected_steps=c["steps"]),0)
     def test_missing_frame_or_invalid_header_fails(self):
         root=Path(__file__).parent/"fixtures"
         c=json.loads((root/"data/manifest.json").read_text())["cycles"][0]

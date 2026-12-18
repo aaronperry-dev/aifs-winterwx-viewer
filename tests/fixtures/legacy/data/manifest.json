@@ -1,0 +1,85 @@
+{
+  "updated_utc": "2026-12-18T17:41:25.298082+00:00",
+  "cycles": [
+    {
+      "id": "20261218_12z",
+      "cycle": "12Z",
+      "init_time_utc": "2026-12-18T12:00:00+00:00",
+      "model": "aifs-single",
+      "resolution": "0.25deg",
+      "source_channel": "ecmwf",
+      "schema_version": 5,
+      "has_thickness_dam": true,
+      "has_msl": true,
+      "has_native_sf": true,
+      "has_d2m": true,
+      "has_t925": true,
+      "has_t700": true,
+      "has_q_aloft": true,
+      "has_w_aloft": true,
+      "ptype_method": "birk_bourgouin_tw_full",
+      "snow_method": "aifs_sf_dgz_tw_omega",
+      "grid": {
+        "nx": 253,
+        "ny": 121,
+        "lon_min": -127.0,
+        "lon_max": -64.0,
+        "lat_min": 23.0,
+        "lat_max": 53.0,
+        "dx": 0.25,
+        "dy": 0.25,
+        "lats_desc": true
+      },
+      "steps": [
+        6,
+        12
+      ],
+      "bytes_downloaded": 560354854,
+      "http_requests": 1241,
+      "zip_bundle_bytes": 209887,
+      "files": {
+        "6": "data/20261218_12z/f006.bin.zip",
+        "12": "data/20261218_12z/f012.bin.zip"
+      }
+    },
+    {
+      "id": "20261218_00z",
+      "cycle": "00Z",
+      "init_time_utc": "2026-12-18T00:00:00+00:00",
+      "model": "aifs-single",
+      "resolution": "0.25deg",
+      "source_channel": "ecmwf",
+      "schema_version": 4,
+      "has_thickness_dam": true,
+      "has_msl": true,
+      "has_native_sf": true,
+      "has_d2m": true,
+      "has_t925": true,
+      "has_t700": true,
+      "ptype_method": "birk_bourgouin_tw_full",
+      "snow_method": "aifs_sf_slr",
+      "grid": {
+        "nx": 253,
+        "ny": 121,
+        "lon_min": -127.0,
+        "lon_max": -64.0,
+        "lat_min": 23.0,
+        "lat_max": 53.0,
+        "dx": 0.25,
+        "dy": 0.25,
+        "lats_desc": true
+      },
+      "steps": [
+        6,
+        12
+      ],
+      "bytes_downloaded": 298353264,
+      "http_requests": 564,
+      "zip_bundle_bytes": 212842,
+      "files": {
+        "6": "data/20261218_00z/f006.bin.zip",
+        "12": "data/20261218_00z/f012.bin.zip"
+      }
+    }
+  ]
+}
