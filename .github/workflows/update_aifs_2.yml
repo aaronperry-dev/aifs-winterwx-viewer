@@ -1,0 +1,136 @@
+name: Update & Deploy AIFS WinterWx Viewer
+
+on:
+  schedule:
+    # AIFS Single 00Z typically finishes publishing ~05:30-06:45 UTC; 12Z ~17:30-18:45 UTC.
+    # Probing twice per cycle catches new runs reliably while remaining idempotent.
+    - cron: "15 7,8,19,20 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - "docs/index.html"
+      - "docs/.nojekyll"
+      - ".github/workflows/update_aifs_2.yml"
+  workflow_dispatch:
+    inputs:
+      cycle:
+        description: "Run cycle to fetch (auto, 00, or 12)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - "00"
+          - "12"
+      date:
+        description: "Optional UTC date (YYYY-MM-DD, requires cycle=00 or 12)"
+        required: false
+        default: ""
+      force:
+        description: "Re-download even if cycle already exists in manifest.json"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aifs-winterwx-pages
+  cancel-in-progress: false
+
+jobs:
+  fetch-and-commit:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install ecCodes system library
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeccodes-dev
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Fetch AIFS byte-ranged GRIB2 & write zipped .bin grids
+        env:
+          INPUT_CYCLE: ${{ inputs.cycle }}
+          INPUT_DATE: ${{ inputs.date }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: |
+          ARGS=(--min-interval 0.35 --keep-per-cycle 1)
+          if [ -n "$INPUT_CYCLE" ]; then
+            ARGS+=(--cycle "$INPUT_CYCLE")
+          fi
+          if [ -n "$INPUT_DATE" ]; then
+            ARGS+=(--date "$INPUT_DATE")
+          fi
+          if [ "$INPUT_FORCE" = "true" ]; then
+            ARGS+=(--force)
+          fi
+          python scripts/fetch_aifs_pipeline_2.py "${ARGS[@]}"
+
+      - name: Commit updated data grids to repository
+        id: commit
+        run: |
+          BRANCH="${GITHUB_REF_NAME:-main}"
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add -A docs/data/
+          if git diff --staged --quiet; then
+            echo "No new cycle data to commit."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git commit -m "chore: update AIFS 00Z/12Z 240h winterwx .bin.zip grids"
+            git pull --rebase --autostash origin "$BRANCH"
+            git push origin "HEAD:$BRANCH"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy-pages:
+    needs: fetch-and-commit
+    if: ${{ !cancelled() && (needs.fetch-and-commit.result == 'skipped' || (needs.fetch-and-commit.result == 'success' && (github.event_name != 'schedule' || needs.fetch-and-commit.outputs.changed == 'true'))) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout latest branch state
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload docs/ Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
