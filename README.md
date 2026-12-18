@@ -17,14 +17,14 @@ Live viewer: `https://aaronperry-dev.github.io/aifs-winterwx-viewer/`
 
 ### Precipitation Type (Birk et al., 2021-style Wet-Bulb Bourgouin)
 
-`scripts/fetch_aifs_pipeline_2.py` integrates melting energy (`ME_Tw`) and refreezing energy (`RE_Tw`) across the lower/mid-tropospheric profile (`925`, `850`, and `700 hPa` temperature and geopotential height anchored by `z1000` and `z500`). Because ECMWF AIFS publishes specific humidity (`q`) instead of relative humidity (`r`), aloft `RH_w` and wet-bulb temperature (`Tw`) are derived from `q` (falling back to `T - 1.0 C` if `q` is absent). Surface wet-bulb comes from `2t`/`2d` (fallback `2t - 1.5 C`).
+`scripts/fetch_aifs_pipeline_2.py` performs top-down piecewise-linear trapezoidal integration (splitting at `Tw = 0 C` zero crossings) for melting energy (`ME_Tw`) and below-warm-layer refreezing energy (`RE_Tw`) across the surface-to-mid-tropospheric profile (`sfc` at `z1000`, `925`, `850`, and `700 hPa`, with thickness fallback anchored by `z1000` and `z500`). Because ECMWF AIFS publishes specific humidity (`q`) instead of relative humidity (`r`), aloft `RH_w` and wet-bulb temperature (`Tw`) are derived from `q` (falling back to `T - 1.0 C` if `q` is absent). Surface wet-bulb comes from `2t`/`2d` (fallback `2t - 1.5 C`).
 
 - Wet precipitation mask: `tp_6h >= 0.6 mm` (`0 = None/Dry/Trace`, `1 = Rain`, `2 = Snow`, `3 = Sleet`, `4 = Freezing Rain`).
-- Melting trigger: `ME_aloft >= 1.5 J/kg`.
-- Surface freezing cap: `Tw_sfc <= 0.5 C`.
-- Sleet vs. freezing rain: `RE_low >= 0.85 * RE_aloft` -> Sleet, else Freezing Rain.
-- Snow upper temperature cap: `T2m <= 1.8 C` when `ME_aloft < 1.5 J/kg`.
-- Transition flag (`ptype_mix = 1`): Set within `12.0 J/kg` of the melting threshold, within `4.0 J/kg` of the sleet/freezing-rain boundary, or for snow when `0.5 C < T2m <= 2.2 C`.
+- Melting trigger: `ME_aloft >= 5.6 J/kg` (melting transition band: `5.6-13.2 J/kg`).
+- Surface freezing cap: `Tw_sfc <= 0.0 C`.
+- Sleet vs. freezing rain (Bourgouin 2000 midpoint curve): `RE_low >= 56.0 + 0.66 * ME_aloft` -> Sleet, else Freezing Rain.
+- Snow upper temperature cap: `T2m <= 1.8 C` when `ME_aloft < 5.6 J/kg`.
+- Transition flag (`ptype_mix = 1`): Set across `5.6 <= ME_aloft <= 13.2 J/kg`, within `4.0 J/kg` of the `5.6 J/kg` melt trigger, within `10.0 J/kg` of the sleet/freezing-rain curve (`46-66 + 0.66 * ME_aloft`), or for snow when `0.5 C < T2m <= 2.2 C`.
 - Reported `ptype_method`: `birk_bourgouin_tw_full` (2m dewpoint + `>= 2` exact aloft `z` levels), `birk_bourgouin_tw_proxy` (fallback thickness fractions or dewpoint proxy), or `birk_bourgouin_tw` (no wet points in step).
 
 ### Snowfall and Continuous DGZ / Ice-RH / Omega / Wet-Bulb SLR

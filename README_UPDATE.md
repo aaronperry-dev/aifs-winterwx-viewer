@@ -26,3 +26,8 @@ Extract at your repository root to update documentation, viewer metadata/modals,
 ## Post-Extract Note
 
 If `docs/data/` still serves a pre-v5 run, dispatch `.github/workflows/update_aifs_2.yml` with `force: true` (or wait for the next scheduled `00Z`/`12Z` run) so `manifest.json` reports `schema_version: 5` and populates `q`/`w` fields. Note that `scripts/generate_demo_data.py` still produces legacy schema v2 synthetic files for offline UI testing.
+
+## Bourgouin Energy-Area Patch (v5-bourgouin)
+
+- `scripts/fetch_aifs_pipeline_2.py`: Replaced midpoint energy averaging and `re_low >= 0.85 * re_aloft` with top-down piecewise-linear `Tw = 0 C` zero-crossing trapezoidal integration across `sfc (z1000) / 925 / 850 / 700 hPa`, accumulating `re_low` strictly below positive melting layers. Applied the Bourgouin (2000) midpoint curve (`RE_low >= 56.0 + 0.66 * ME_aloft`) with `Tw_sfc <= 0.0 C`, `ME_aloft >= 5.6 J/kg` (`5.6-13.2 J/kg` melt band), and `+/-10.0 J/kg` sleet/freezing-rain transition band (`ptype_mix = 1`).
+- `README.md` & `docs/index.html`: Updated precipitation type algorithm notes and modal thresholds to match.
