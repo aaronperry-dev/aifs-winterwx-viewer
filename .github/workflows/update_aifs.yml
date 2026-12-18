@@ -100,7 +100,7 @@ jobs:
             echo "No new cycle data to commit."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
-            git commit -m "chore: update AIFS 00Z/12Z 240h snowfall .bin.zip grids"
+            git commit -m "chore: update AIFS 00Z/12Z 240h winterwx .bin.zip grids"
             git pull --rebase --autostash origin "$BRANCH"
             git push origin "HEAD:$BRANCH"
             echo "changed=true" >> "$GITHUB_OUTPUT"
