@@ -11,7 +11,7 @@ ECMWF AIFS Single 0.25-deg Winter Weather Pipeline (schema_version 5)
   exponential backoff with jitter, and mirror fallback (ECMWF -> AWS -> GCS).
 - Dynamically inspects GRIB2 grid origin/scanning/units via ecCodes.
 - Classifies 6-hour precipitation type using a Birk et al. (2021)-style
-  wet-bulb Bourgouin energy-area method (ME_Tw / RE_Tw) on 925/850/700 hPa
+  wet-bulb Bourgouin energy-area method (ME_Tw / RE_Tw, sfc-925-850-700 hPa)
   with q-derived RH_w (since AIFS omits r) and safe fallbacks:
     0 = None / Dry / Trace (tp_6h < 0.6 mm)
     1 = Rain
@@ -130,10 +130,12 @@ PTYPE_FRZR = 4
 
 WET_6H_THRESHOLD_MM = 0.6
 
-ME_MELT_THRESHOLD_JKG = 1.5
-RE_SLEET_RATIO = 0.85
-SFC_TW_FREEZING_MAX_C = 0.5
-MIX_BORDER_BAND_JKG = 12.0
+ME_MELT_THRESHOLD_JKG = 5.6
+BOURGOUIN_MELT_FULL_JKG = 13.2
+BOURGOUIN_SLEET_INTERCEPT_JKG = 56.0
+BOURGOUIN_SLEET_SLOPE = 0.66
+SFC_TW_FREEZING_MAX_C = 0.0
+MIX_BORDER_BAND_JKG = 10.0
 
 USER_AGENT = (
     "aifs-winterwx-viewer/2.1 "
@@ -603,8 +605,8 @@ def classify_birk_bourgouin_6h(
     thickness_total = np.maximum(z500_m - z1000_m, 4500.0)
     fallback_frac = {1000.0: 0.02, 925.0: 0.14, 850.0: 0.27, 700.0: 0.54, 500.0: 1.0}
 
-    z_stack = []
-    tw_stack = []
+    z_stack = [z1000_m]
+    tw_stack = [sfc_tw_c]
     for p_hpa, t_arr in levels_sorted:
         if p_hpa in z_levels_m:
             z_arr = z_levels_m[p_hpa]
@@ -618,22 +620,43 @@ def classify_birk_bourgouin_6h(
         z_stack.append(z_arr)
         tw_stack.append(tw_arr)
 
-    z_arr_3d = np.stack(z_stack, axis=0)
-    tw_arr_3d = np.stack(tw_stack, axis=0)
+    z_arr_3d = np.stack(z_stack, axis=0).astype(np.float64, copy=False)
+    tw_arr_3d = np.stack(tw_stack, axis=0).astype(np.float64, copy=False)
 
+    # Top-down piecewise-linear trapezoidal integration splitting at Tw = 0 C.
+    # Accumulate positive melting energy (me_aloft) across sfc->top and negative
+    # refreezing energy (re_low) strictly below any positive melting layer.
     scale = GRAVITY / 273.15
-    me_aloft = np.zeros_like(t2m_c)
-    re_aloft = np.zeros_like(t2m_c)
+    me_aloft = np.zeros(t2m_c.shape, dtype=np.float64)
+    re_low = np.zeros(t2m_c.shape, dtype=np.float64)
+    seen_warm = np.zeros(t2m_c.shape, dtype=bool)
 
-    for i in range(z_arr_3d.shape[0] - 1):
-        dz = np.maximum(z_arr_3d[i + 1] - z_arr_3d[i], 0.0)
-        tw_mid = 0.5 * (tw_arr_3d[i] + tw_arr_3d[i + 1])
-        me_aloft += np.maximum(tw_mid, 0.0) * dz * scale
-        re_aloft += np.maximum(-tw_mid, 0.0) * dz * scale
+    for i in range(z_arr_3d.shape[0] - 2, -1, -1):
+        z_lo, z_hi = z_arr_3d[i], z_arr_3d[i + 1]
+        tw_lo, tw_hi = tw_arr_3d[i], tw_arr_3d[i + 1]
+        dz = np.maximum(z_hi - z_lo, 0.0)
 
-    dz_sfc = np.maximum(z_arr_3d[0] - z1000_m, 0.0)
-    tw_sfc_mid = 0.5 * (sfc_tw_c + tw_arr_3d[0])
-    re_low = np.maximum(-tw_sfc_mid, 0.0) * dz_sfc * scale + 0.5 * re_aloft
+        both_warm = (tw_hi >= 0.0) & (tw_lo >= 0.0)
+        both_cold = (tw_hi <= 0.0) & (tw_lo <= 0.0)
+        enter_warm = (tw_hi <= 0.0) & (tw_lo > 0.0)  # cold above, warm below
+        exit_warm = (tw_hi > 0.0) & (tw_lo <= 0.0)   # warm above, cold below
+
+        pos = np.where(both_warm, 0.5 * (tw_hi + tw_lo) * dz * scale, 0.0)
+        neg_full = np.where(both_cold, 0.5 * (-tw_hi - tw_lo) * dz * scale, 0.0)
+
+        denom_ew = np.maximum(tw_lo - tw_hi, 1e-9)
+        f_warm_ew = np.where(enter_warm, tw_lo / denom_ew, 0.0)
+        pos = np.where(enter_warm, 0.5 * tw_lo * (f_warm_ew * dz) * scale, pos)
+
+        denom_xw = np.maximum(tw_hi - tw_lo, 1e-9)
+        f_warm_xw = np.where(exit_warm, tw_hi / denom_xw, 0.0)
+        f_cold_xw = 1.0 - f_warm_xw
+        pos = np.where(exit_warm, 0.5 * tw_hi * (f_warm_xw * dz) * scale, pos)
+        neg_below = np.where(exit_warm, 0.5 * (-tw_lo) * (f_cold_xw * dz) * scale, 0.0)
+
+        me_aloft += pos
+        re_low += np.where(seen_warm, neg_full, 0.0) + neg_below
+        seen_warm |= (both_warm | enter_warm | exit_warm)
 
     mode = "birk_bourgouin_tw_full" if (d2m_c is not None and len(z_levels_m) >= 2) else "birk_bourgouin_tw_proxy"
 
@@ -645,15 +668,17 @@ def classify_birk_bourgouin_6h(
     ptype[wet & no_melt & (t2m_c <= 1.8)] = PTYPE_SNOW
 
     has_melt = ~no_melt
-    is_sleet = wet & has_melt & cold_sfc & (re_low >= re_aloft * RE_SLEET_RATIO)
+    sleet_threshold = BOURGOUIN_SLEET_INTERCEPT_JKG + BOURGOUIN_SLEET_SLOPE * me_aloft
+    is_sleet = wet & has_melt & cold_sfc & (re_low >= sleet_threshold)
     is_frzr = wet & has_melt & cold_sfc & (~is_sleet)
 
     ptype[is_sleet] = PTYPE_SLEET
     ptype[is_frzr] = PTYPE_FRZR
 
     near_mix = wet & (
-        (np.abs(me_aloft - ME_MELT_THRESHOLD_JKG) < MIX_BORDER_BAND_JKG)
-        | (has_melt & cold_sfc & (np.abs(re_low - re_aloft * RE_SLEET_RATIO) < 4.0))
+        ((me_aloft >= ME_MELT_THRESHOLD_JKG) & (me_aloft <= BOURGOUIN_MELT_FULL_JKG))
+        | (np.abs(me_aloft - ME_MELT_THRESHOLD_JKG) < 4.0)
+        | (has_melt & cold_sfc & (np.abs(re_low - sleet_threshold) <= MIX_BORDER_BAND_JKG))
         | ((t2m_c > 0.5) & (t2m_c <= 2.2) & (ptype == PTYPE_SNOW))
     )
     mix_flag[near_mix] = 1
