@@ -1,136 +1,169 @@
 name: Update & Deploy AIFS WinterWx Viewer
-
 on:
   schedule:
-    # AIFS Single 00Z typically finishes publishing ~05:30-06:45 UTC; 12Z ~17:30-18:45 UTC.
-    # Probing twice per cycle catches new runs reliably while remaining idempotent.
     - cron: "15 7,8,19,20 * * *"
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
-      - "docs/index.html"
-      - "docs/.nojekyll"
+      - "docs/**"
+      - "scripts/**"
+      - "tests/**"
+      - "requirements.txt"
       - ".github/workflows/update_aifs_2.yml"
   workflow_dispatch:
     inputs:
       cycle:
-        description: "Run cycle to fetch (auto, 00, or 12)"
-        required: false
-        default: "auto"
+        description: "Run cycle to fetch"
         type: choice
-        options:
-          - auto
-          - "00"
-          - "12"
+        options: [auto, "00", "12"]
+        default: auto
       date:
-        description: "Optional UTC date (YYYY-MM-DD, requires cycle=00 or 12)"
-        required: false
+        description: "UTC date YYYY-MM-DD (requires explicit cycle)"
+        type: string
         default: ""
       force:
-        description: "Re-download even if cycle already exists in manifest.json"
-        required: false
-        default: false
+        description: "Regenerate the selected cycle even if current"
         type: boolean
+        default: false
 
 permissions:
   contents: read
-
 concurrency:
   group: aifs-winterwx-pages
   cancel-in-progress: false
 
 jobs:
-  fetch-and-commit:
-    if: github.event_name != 'push'
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    outputs:
-      changed: ${{ steps.commit.outputs.changed }}
+    timeout-minutes: 75
     permissions:
-      contents: write
+      contents: read
+      actions: read
+      pages: read
+    outputs:
+      deploy: ${{ steps.decision.outputs.deploy }}
+      fetch_ok: ${{ steps.fetch.outcome }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          ref: ${{ github.ref_name }}
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
         with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Install ecCodes system library
+          node-version: "22"
+      - name: Install tested dependencies (ecCodes includes native library)
+        run: python -m pip install -r requirements.txt
+      - name: Run regression tests
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libeccodes-dev
-
-      - name: Install Python dependencies
+          python -m unittest discover -s tests -v
+          node --test tests/viewer.test.cjs
+      # Forecast state lives in workflow artifacts, not main's Git history.
+      # Restore only from this repository's main branch workflow artifacts.
+      - name: Restore latest validated rolling forecast state
+        id: restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Fetch AIFS byte-ranged GRIB2 & write zipped .bin grids
+          set -euo pipefail
+          list="$(gh api --method GET "repos/$GH_REPO/actions/artifacts" -f name=forecast-state -f per_page=50)"
+          mapfile -t runs < <(jq -r '.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main") | .workflow_run.id' <<< "$list")
+          for run in "${runs[@]}"; do
+            root="$(mktemp -d)"
+            mkdir -p "$root/data"
+            if gh run download "$run" -n forecast-state -D "$root/data" &&
+              python scripts/validate_data.py --docs-dir "$root" --allow-legacy; then
+              rm -rf docs/data
+              mv "$root/data" docs/data
+              rm -rf "$root"
+              echo "restored=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            rm -rf "$root"
+          done
+          echo "No usable prior workflow artifact; using bundled legacy seed if present."
+          echo "restored=false" >> "$GITHUB_OUTPUT"
+      - name: Record pre-fetch manifest
+        id: before
+        run: |
+          if [ -f docs/data/manifest.json ]; then
+            echo "hash=$(sha256sum docs/data/manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "hash=none" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Fetch AIFS and refresh retained stale cycles
+        id: fetch
+        continue-on-error: true
         env:
           INPUT_CYCLE: ${{ inputs.cycle }}
           INPUT_DATE: ${{ inputs.date }}
           INPUT_FORCE: ${{ inputs.force }}
         run: |
+          set -euo pipefail
           ARGS=(--min-interval 0.35 --keep-per-cycle 1)
-          if [ -n "$INPUT_CYCLE" ]; then
-            ARGS+=(--cycle "$INPUT_CYCLE")
-          fi
-          if [ -n "$INPUT_DATE" ]; then
-            ARGS+=(--date "$INPUT_DATE")
-          fi
-          if [ "$INPUT_FORCE" = "true" ]; then
-            ARGS+=(--force)
-          fi
+          if [ -n "$INPUT_CYCLE" ]; then ARGS+=(--cycle "$INPUT_CYCLE"); fi
+          if [ -n "$INPUT_DATE" ]; then ARGS+=(--date "$INPUT_DATE"); fi
+          if [ "$INPUT_FORCE" = "true" ]; then ARGS+=(--force); fi
+          if [ -z "$INPUT_CYCLE" ] || [ "$INPUT_CYCLE" = "auto" ]; then ARGS+=(--refresh-retained); fi
           python scripts/fetch_aifs_pipeline_2.py "${ARGS[@]}"
-
-      - name: Commit updated data grids to repository
-        id: commit
+      - name: Validate all published archives
+        run: python scripts/validate_data.py --allow-legacy
+      - name: Decide whether to deploy
+        id: decision
+        env:
+          BEFORE_HASH: ${{ steps.before.outputs.hash }}
+          EVENT_NAME: ${{ github.event_name }}
+          RESTORED: ${{ steps.restore.outputs.restored }}
         run: |
-          BRANCH="${GITHUB_REF_NAME:-main}"
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add -A docs/data/
-          if git diff --staged --quiet; then
-            echo "No new cycle data to commit."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+          after="$(sha256sum docs/data/manifest.json | cut -d' ' -f1)"
+          if [ "$after" != "$BEFORE_HASH" ] || [ "$EVENT_NAME" != "schedule" ] || [ "$RESTORED" != "true" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
           else
-            git commit -m "chore: update AIFS 00Z/12Z 240h winterwx .bin.zip grids"
-            git pull --rebase --autostash origin "$BRANCH"
-            git push origin "HEAD:$BRANCH"
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Save rolling forecast snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: forecast-state
+          path: docs/data/
+          retention-days: 7
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload Pages artifact
+        if: steps.decision.outputs.deploy == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - name: Report fetch fallback
+        if: steps.fetch.outcome == 'failure'
+        run: |
+          echo "::warning::ECMWF fetch failed; validated prior data retained. Check fetch step. No partial forecast published."
+          echo "⚠️ Ingestion failed; prior complete forecast state retained." >> "$GITHUB_STEP_SUMMARY"
 
   deploy-pages:
-    needs: fetch-and-commit
-    if: ${{ !cancelled() && (needs.fetch-and-commit.result == 'skipped' || (needs.fetch-and-commit.result == 'success' && (github.event_name != 'schedule' || needs.fetch-and-commit.outputs.changed == 'true'))) }}
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Checkout latest branch state
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref_name }}
-
-      - name: Setup GitHub Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload docs/ Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs
-
-      - name: Deploy to GitHub Pages
+      - uses: actions/configure-pages@v5
+      - name: Deploy GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+  # Mark ingestion errors visible in Actions, even if the site has been
+  # successfully updated with the previous validated data.
+  report-ingestion-status:
+    needs: [build, deploy-pages]
+    if: always() && needs.build.result == 'success' && needs.build.outputs.fetch_ok == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::Ingestion failed. Last valid forecast remains available."
+          exit 1

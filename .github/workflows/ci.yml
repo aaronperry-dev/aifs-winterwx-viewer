@@ -1,0 +1,53 @@
+name: WinterWx CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/**"
+      - "docs/**"
+      - "tests/**"
+      - "requirements.txt"
+      - ".github/workflows/**"
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - run: node --test tests/viewer.test.cjs
+      - run: |
+          if [ -f docs/data/manifest.json ]; then
+            python scripts/validate_data.py --allow-legacy
+          fi
+  browser:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Use synthetic legacy-compatible fixtures if the bundled seed has been
+      # removed from source; the v7 actual ECMWF fixture is always in tests.
+      - name: Install browser test dependencies
+        run: |
+          python -m pip install playwright==1.62.0 -r requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Prepare test data if no repository seed
+        run: |
+          if [ ! -f docs/data/manifest.json ]; then
+            python scripts/generate_demo_data.py --docs-dir /tmp/aifs-ci-demo
+            cp -r /tmp/aifs-ci-demo/data docs/data
+          fi
+      - run: python tests/browser_smoke.py
