@@ -1,28 +1,41 @@
 #!/usr/bin/env python3
 """
-ECMWF AIFS Single 0.25-deg Winter Weather Pipeline
---------------------------------------------------
+ECMWF AIFS Single 0.25-deg Winter Weather Pipeline (schema_version 5)
+---------------------------------------------------------------------
 - Fetches 00Z and 12Z operational runs out to F+240h (6-hour steps: 6..240).
-- Pulls ONLY required GRIB2 messages via HTTP Range requests using each step's
-  JSON-lines .index sidecar file (1 range request per message; no multipart).
+- Pulls ONLY required and available optional GRIB2 messages via HTTP Range
+  requests using each step's JSON-lines .index sidecar file (1 range request
+  per message; no multipart).
 - Respects server rate limits: single keep-alive HTTP connection, strictly
   sequential requests, configurable inter-request delay, Retry-After support,
   exponential backoff with jitter, and mirror fallback (ECMWF -> AWS -> GCS).
 - Dynamically inspects GRIB2 grid origin/scanning/units via ecCodes.
 - Classifies 6-hour precipitation type using a Birk et al. (2021)-style
-  wet-bulb Bourgouin energy-area method (ME_Tw / RE_Tw) with safe fallbacks:
-    0 = None / Dry / Trace
+  wet-bulb Bourgouin energy-area method (ME_Tw / RE_Tw) on 925/850/700 hPa
+  with q-derived RH_w (since AIFS omits r) and safe fallbacks:
+    0 = None / Dry / Trace (tp_6h < 0.6 mm)
     1 = Rain
     2 = Snow
     3 = Sleet (Ice Pellets)
     4 = Freezing Rain
+- Computes 6-hour snowfall (snow_6h_in) preferring native AIFS sf (falling
+  back to tp) multiplied by a continuous DGZ / ice-RH / omega / surface Tw
+  SLR (4:1 to 25:1) with endpoint phase weighting:
+    - Native sf: sleet-only damping (0.5 both endpoints, 0.85 one endpoint)
+    - tp fallback: full phase weighting (1.0 snow, 0.5 snow/mix or snow/rain,
+      0.1 mix/mix or dry-to-mix, 0.0 pure rain)
+    - Automatic fallback to 2m-temperature SLR (6:1 to 20:1) if <3 common
+      t/q pressure levels are available.
+  Note: Specific humidity (q) is fetched at 1000-400 hPa and vertical velocity
+  omega (w) at 925-400 hPa.
 - Stores compact little-endian binary grids inside fNNN.bin.zip:
-    precip_6h_in (float32le, inches)
-    snow_6h_in   (float32le, inches)
-    t2m_c        (float32le, deg C)
-    msl_hpa      (float32le, hPa; optional)
-    ptype        (uint8, 0..4)
-    ptype_mix    (uint8, 0=pure, 1=transition/mixed)
+    precip_6h_in  (float32le, inches)
+    snow_6h_in    (float32le, inches)
+    t2m_c         (float32le, deg C)
+    thickness_dam (float32le, dam; 1000-500 hPa)
+    msl_hpa       (float32le, hPa; optional)
+    ptype         (uint8, 0..4)
+    ptype_mix     (uint8, 0=pure, 1=transition/mixed)
 """
 
 from __future__ import annotations
@@ -105,7 +118,7 @@ OPTIONAL_SPECS = [
     {"key": "w400",  "levtype": "pl",  "param": "w",   "levelist": "400"},
 ]
 
-SLEET_SNOW_FRACTION = 0.25
+SLEET_SNOW_FRACTION = 0.25  # Legacy constant retained; replaced by endpoint phase weighting
 GRAVITY = 9.80665
 MM_TO_IN = 0.03937007874015748
 
@@ -407,6 +420,7 @@ def pressure_to_hpa(arr: np.ndarray, units: str) -> np.ndarray:
 
 
 def compute_slr(t2m_c: np.ndarray) -> np.ndarray:
+    """Fallback 2m-temperature SLR ramp (6:1 at +2 C to 20:1 at -18 C)."""
     xp = np.array([-18.0, -12.0, -6.0, -1.0, 2.0], dtype=np.float64)
     fp = np.array([20.0,  16.0,  12.0,  9.0, 6.0], dtype=np.float64)
     return np.interp(t2m_c, xp, fp)
@@ -496,6 +510,11 @@ def compute_slr_dgz_profile(
     rhi_pl_pct: Dict[float, np.ndarray],
     w_pl_pas: Optional[Dict[float, np.ndarray]] = None,
 ) -> Tuple[np.ndarray, str]:
+    """Compute continuous SLR (4:1 to 25:1) from DGZ (-17 to -13 C kernel),
+    ice-relative humidity (80-95% from q), upward omega lift (w), and
+    surface wet-bulb cap/compaction. Falls back to compute_slr when <3
+    common pressure levels exist.
+    """
     sfc_tw_c = wet_bulb_from_t_td_c(t2m_c, d2m_c) if d2m_c is not None else (t2m_c - 1.5)
 
     common_p = sorted(set(t_pl_c.keys()) & set(rhi_pl_pct.keys()))
@@ -564,6 +583,10 @@ def classify_birk_bourgouin_6h(
     z_levels_m: Dict[float, np.ndarray],
     rh_levels_pct: Dict[float, np.ndarray],
 ) -> Tuple[np.ndarray, np.ndarray, str]:
+    """Classify 6-hour precip type (0..4) and transition flag (ptype_mix)
+    using Birk et al. (2021)-style wet-bulb Bourgouin energy integration
+    (ME_Tw / RE_Tw) across available lower/mid-tropospheric levels.
+    """
     ptype = np.full(tp_6h_mm.shape, PTYPE_DRY, dtype=np.uint8)
     mix_flag = np.zeros(tp_6h_mm.shape, dtype=np.uint8)
 
@@ -1037,7 +1060,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Fetch AIFS 00Z/12Z winter weather grids via byte-range.")
+    p = argparse.ArgumentParser(description="Fetch AIFS 00Z/12Z winter weather grids (schema v5: Birk-Bourgouin, DGZ/omega/Tw SLR, 1000-500 dam thickness).")
     p.add_argument("--docs-dir", default="docs", help="GitHub Pages docs directory.")
     p.add_argument("--cycle", choices=["auto", "00", "12"], default="auto", help="Run cycle.")
     p.add_argument("--date", default=None, help="Force UTC date YYYY-MM-DD (requires --cycle 00|12).")
