@@ -1,4 +1,4 @@
-name: Update & Deploy AIFS WinterWx Viewer
+name: Update & Deploy AIFS + AIGFS WinterWx Viewer
 on:
   schedule:
     # AIFS 00Z/12Z are complete on ECMWF open data about 5.5–6 h after init.
@@ -83,20 +83,34 @@ jobs:
           done
           echo "No newer or equally recent usable prior artifact; using local seed if present."
           echo "restored=false" >> "$GITHUB_OUTPUT"
+      - name: Restore latest AIGFS forecast state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          list="$(gh api --method GET "repos/$GH_REPO/actions/artifacts" -f name=forecast-state-aigfs -f per_page=20)"
+          run="$(jq -r '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main")] | sort_by(.created_at) | reverse | .[0].workflow_run.id // empty' <<< "$list")"
+          mkdir -p docs/aigfs/data
+          if [ -n "$run" ] && gh run download "$run" -n forecast-state-aigfs -D docs/aigfs/data; then echo "Restored AIGFS state from run $run"; fi
+          [ -f docs/aigfs/data/manifest.json ] || echo '{"cycles":[],"updated_utc":null}' > docs/aigfs/data/manifest.json
       - name: Record pre-fetch manifest
         id: before
-        run: |
-          if [ -f docs/data/manifest.json ]; then
-            echo "hash=$(sha256sum docs/data/manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          else
-            echo "hash=none" >> "$GITHUB_OUTPUT"
-          fi
+        run: echo "hash=$(cat docs/data/manifest.json docs/aigfs/data/manifest.json 2>/dev/null | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Fetch only the newest uncached AIFS cycle
         id: fetch
         continue-on-error: true
         run: python scripts/fetch_aifs_pipeline_2.py --min-interval 0.35
+      - name: Fetch only the newest uncached AIGFS cycle
+        id: fetch_aigfs
+        continue-on-error: true
+        run: python scripts/fetch_aifs_pipeline_2.py --model aigfs --min-interval 0.6
       - name: Validate the single published cycle
-        run: python scripts/validate_data.py --allow-legacy --latest-only
+        run: |
+          python scripts/validate_data.py --allow-legacy --latest-only
+          if python -c "import json,sys;sys.exit(0 if json.load(open('docs/aigfs/data/manifest.json'))['cycles'] else 1)"; then
+            python scripts/validate_data.py --docs-dir docs/aigfs --latest-only
+          fi
       - name: Decide whether to deploy
         id: decision
         env:
@@ -104,7 +118,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           RESTORED: ${{ steps.restore.outputs.restored }}
         run: |
-          after="$(sha256sum docs/data/manifest.json | cut -d' ' -f1)"
+          after="$(cat docs/data/manifest.json docs/aigfs/data/manifest.json 2>/dev/null | sha256sum | cut -d' ' -f1)"
           if [ "$after" != "$BEFORE_HASH" ] || [ "$EVENT_NAME" != "schedule" ] || [ "$RESTORED" != "true" ]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"
           else
@@ -119,11 +133,23 @@ jobs:
           overwrite: true
           compression-level: 0
           if-no-files-found: error
+      - name: Save rolling AIGFS snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: forecast-state-aigfs
+          path: docs/aigfs/data/
+          retention-days: 7
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: warn
       - name: Upload Pages artifact
         if: steps.decision.outputs.deploy == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs
+      - name: Report AIGFS fetch fallback
+        if: steps.fetch_aigfs.outcome == 'failure'
+        run: echo "::warning::AIGFS (NOMADS) fetch failed; prior AIGFS data retained."
       - name: Report fetch fallback
         if: steps.fetch.outcome == 'failure'
         run: |
