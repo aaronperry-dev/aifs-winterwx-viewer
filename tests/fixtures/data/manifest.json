@@ -1,15 +1,15 @@
 {
   "cycles": [
     {
-      "id": "20261218_12z",
-      "cycle": "12Z",
-      "init_time_utc": "2026-12-18T12:00:00+00:00",
+      "id": "20261219_00z",
+      "cycle": "00Z",
+      "init_time_utc": "2026-12-19T00:00:00+00:00",
       "model": "aifs-single",
       "resolution": "0.25deg",
       "source_channel": "ecmwf",
-      "schema_version": 7,
-      "algorithm_version": "birk2021-terrain-1",
-      "revision": "20261218_12z-v7-20261218T190213214332",
+      "schema_version": 8,
+      "algorithm_version": "birk2021-terrain-2+e0d07fd54533",
+      "revision": "20261219_00z-v8-20261219T115306354420",
       "has_thickness_dam": true,
       "has_tw_contours": true,
       "has_msl": true,
@@ -19,7 +19,25 @@
       "has_t700": true,
       "has_q_aloft": true,
       "has_w_aloft": true,
-      "ptype_method": "birk2021_terrain_prob",
+      "ptype_method": "birk2021_terrain_sfphase",
+      "units": {
+        "precip_6h_in": "in",
+        "swe_6h_in": "in",
+        "snow_6h_in": "in",
+        "slr": "ratio",
+        "t2m_f": "degF",
+        "tw2m_f": "degF",
+        "tw_aloft_max_f": "degF",
+        "wbz_ft_agl": "ft",
+        "thickness_dam": "dam",
+        "msl_mb": "mb",
+        "ptype": "code",
+        "ptype_mix": "flag",
+        "ptype_rain_prob": "percent",
+        "ptype_snow_prob": "percent",
+        "ptype_sleet_prob": "percent",
+        "ptype_frzr_prob": "percent"
+      },
       "snow_method": "aifs_sf_dgz_tw_omega",
       "grid": {
         "nx": 253,
@@ -36,12 +54,12 @@
         6
       ],
       "files": {
-        "6": "data/20261218_12z-v7-20261218T190213214332/f006.bin.zip"
+        "6": "data/20261219_00z-v8-20261219T115306354420/f006.bin.zip"
       },
-      "bytes_downloaded": 42936018,
-      "http_requests": 59,
-      "zip_bundle_bytes": 273378
+      "bytes_downloaded": 996391685,
+      "http_requests": 832,
+      "zip_bundle_bytes": 10730582
     }
   ],
-  "updated_utc": "2026-12-18T19:02:26.268080+00:00"
+  "updated_utc": "2026-12-19T12:11:26.095773+00:00"
 }
