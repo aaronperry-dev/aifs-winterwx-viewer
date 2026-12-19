@@ -361,7 +361,7 @@ function findHighLowCenters(field, g) {
   return kept;
 }
 
-const FRAME_CACHE_LIMIT = 24;
+const FRAME_CACHE_LIMIT = 36;
 let frameWorker = null, workerSeq = 0;
 const workerJobs = new Map();
 try {
@@ -451,24 +451,34 @@ async function cumulativeGrid(cycle, stepH, field, requestId) {
 // instead of the flattened average, and the neighborhood total equals the plain mean's total.
 const PMM_TILE = 8, PMM_HALO = 16;
 function lpmm(a, b, nx, ny) {
-  const out = new Float32Array(nx * ny);
+  const out = new Float32Array(nx * ny), side = PMM_TILE + 2 * PMM_HALO;
+  const mBuf = new Float32Array(side * side), pBuf = new Float32Array(2 * side * side);
   const lowerBound = (arr, v) => { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < v) lo = m + 1; else hi = m; } return lo; };
   const upperBound = (arr, v) => { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] <= v) lo = m + 1; else hi = m; } return lo; };
   for (let r0 = 0; r0 < ny; r0 += PMM_TILE) for (let c0 = 0; c0 < nx; c0 += PMM_TILE) {
-    const ra = Math.max(0, r0 - PMM_HALO), rb = Math.min(ny, r0 + PMM_TILE + PMM_HALO), ca = Math.max(0, c0 - PMM_HALO), cb = Math.min(nx, c0 + PMM_TILE + PMM_HALO);
-    const mean = [], pool = [];
+    const r1 = Math.min(ny, r0 + PMM_TILE), c1 = Math.min(nx, c0 + PMM_TILE);
+    let wet = false;
+    for (let r = r0; r < r1 && !wet; r++) for (let c = c0; c < c1; c++) { const i = r * nx + c; if (a[i] > 0 || b[i] > 0 || !Number.isFinite(a[i]) || !Number.isFinite(b[i])) { wet = true; break; } }
+    if (!wet) continue;          // both models dry across the tile: stays 0
+    const ra = Math.max(0, r0 - PMM_HALO), rb = Math.min(ny, r1 + PMM_HALO), ca = Math.max(0, c0 - PMM_HALO), cb = Math.min(nx, c1 + PMM_HALO);
+    let nm = 0, np = 0, zm = 0, zp = 0;          // only positive values are sorted; zeros are counted
     for (let r = ra; r < rb; r++) for (let c = ca; c < cb; c++) {
       const i = r * nx + c, x = a[i], y = b[i];
-      if (Number.isFinite(x) && Number.isFinite(y)) { mean.push((x + y) / 2); pool.push(x, y); }
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const m = (x + y) / 2;
+      if (m > 0) mBuf[nm++] = m; else zm++;
+      if (x > 0) pBuf[np++] = x; else zp++;
+      if (y > 0) pBuf[np++] = y; else zp++;
     }
-    const M = Float32Array.from(mean).sort(), P = Float32Array.from(pool).sort();
-    for (let r = r0; r < Math.min(ny, r0 + PMM_TILE); r++) for (let c = c0; c < Math.min(nx, c0 + PMM_TILE); c++) {
+    const M = mBuf.subarray(0, nm).sort(), P = pBuf.subarray(0, np).sort();
+    const pooled = (j) => (j < zp ? 0 : P[j - zp]);
+    for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) {
       const i = r * nx + c, x = a[i], y = b[i];
       if (!Number.isFinite(x) || !Number.isFinite(y)) { out[i] = Number.isFinite(x) ? x : y; continue; }
       const v = Math.fround((x + y) / 2);
-      if (v <= 0) { out[i] = 0; continue; }
-      const k = (lowerBound(M, v) + upperBound(M, v) - 1) >> 1;          // mid-rank of ties
-      out[i] = (P[2 * k] + P[2 * k + 1]) / 2;
+      if (v <= 0) continue;
+      const k = zm + ((lowerBound(M, v) + upperBound(M, v) - 1) >> 1);          // mid-rank of ties, counting the zeros below
+      out[i] = (pooled(2 * k) + pooled(2 * k + 1)) / 2;
     }
   }
   return out;
@@ -480,9 +490,16 @@ function blendArrays(A, G, nx, ny) {
   for (const k of Object.keys(A)) {
     const x = A[k], y = G[k];
     if (!y || k === 'ptype' || k === 'ptype_mix' || PROBS.includes(k)) continue;
-    if (['precip_6h_in', 'swe_6h_in', 'snow_6h_in'].includes(k)) { out[k] = lpmm(x, y, nx, ny); continue; }
+    if (k === 'swe_6h_in' || k === 'snow_6h_in') continue;
+    if (k === 'precip_6h_in') { out[k] = lpmm(x, y, nx, ny); continue; }
     const o = new Float32Array(n);
     for (let i = 0; i < n; i++) o[i] = Number.isFinite(x[i]) && Number.isFinite(y[i]) ? (x[i] + y[i]) / 2 : (Number.isFinite(x[i]) ? x[i] : y[i]);
+    out[k] = o;
+  }
+  // Snow water and snowfall: the plain mean scaled by the same factor the PMM applied to the liquid at that cell.
+  for (const k of ['swe_6h_in', 'snow_6h_in']) if (A[k] && G[k]) {
+    const o = new Float32Array(n), P = out.precip_6h_in, x = A[k], y = G[k];
+    for (let i = 0; i < n; i++) { const m = (A.precip_6h_in[i] + G.precip_6h_in[i]) / 2, s = (x[i] + y[i]) / 2; o[i] = m > 0 ? s * P[i] / m : s; }
     out[k] = o;
   }
   // Type: average the type scores of the models that are wet there and take the top one; "Mix" where the models disagree.
@@ -672,10 +689,11 @@ function drawWx() {
 }
 
 // ---------------------------------------------------------------- contours
+const frameKey = () => `${S.cycle.revision || S.cycle.id}|${S.model}|${S.frame.header.step_h}`;
 function contoursFor(key) {          // [{level, color, width, dash, tag, paths}] for one overlay, cached per frame
   const spec = LINES[key], f = S.frame, g = S.cycle.grid, field = f.arrays[spec.field];
   if (!field) return [];
-  const ck = `${S.cycle.files[String(f.header.step_h)]}:${key}:${S.theme}`;
+  const ck = `${frameKey()}:${key}:${S.theme}`;
   if (S.contourCache.has(ck)) return S.contourCache.get(ck);
   const sm = smoothGrid(field, g.nx, g.ny, spec.smooth, !!spec.mask);
   let out;
@@ -794,7 +812,7 @@ function sampleBilinear(grid, lat, lon) {
 function recomputeHL() {
   S.hl = [];
   if (!S.frame || !S.over.has('hl') || !has('msl_mb')) return;
-  const g = S.cycle.grid, ck = `${S.cycle.files[String(S.frame.header.step_h)]}:hl`;
+  const g = S.cycle.grid, ck = `${frameKey()}:hl`;
   if (!S.contourCache.has(ck)) lruSet(S.contourCache, ck, findHighLowCenters(smoothGrid(S.frame.arrays.msl_mb, g.nx, g.ny, 2), g), 60);
   S.hl = S.contourCache.get(ck);
 }
@@ -980,7 +998,9 @@ async function windowSums(cycle, stepH, fields, steps, requestId) {
   });
 }
 function prefetch(cycle, idx) {
-  const run = () => { for (const j of [idx + 1, idx - 1, idx + 2]) { const h = cycle.steps[j]; if (h && S.cycle === cycle) loadStepFrame(cycle, h).catch(() => {}); } };
+  const run = () => { for (const j of [idx + 1, idx - 1, idx + 2]) { const h = cycle.steps[j]; if (!h || S.cycle !== cycle) continue;
+    if (cycle.comps) for (const c of cycle.comps) loadStepFrame(c.cycle, h + c.off).catch(() => {});
+    else loadStepFrame(cycle, h).catch(() => {}); } };
   (window.requestIdleCallback || setTimeout)(run, { timeout: 400 });
 }
 async function show(idx) {
