@@ -16,9 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check complete v7 source checkout
+      - name: Check complete source checkout
         run: |
-          test -f scripts/verify_source.py || { echo "::error::Missing scripts/verify_source.py; upload the complete repair ZIP preserving directories and hidden files."; exit 1; }
+          test -f scripts/verify_source.py || { echo "::error::Missing scripts/verify_source.py; upload every file from the update ZIP, keeping folders and hidden files."; exit 1; }
           python3 scripts/verify_source.py
       - uses: actions/setup-python@v5
         with:
@@ -39,9 +39,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check complete v7 source checkout
+      - name: Check complete source checkout
         run: |
-          test -f scripts/verify_source.py || { echo "::error::Missing scripts/verify_source.py; upload the complete repair ZIP preserving directories and hidden files."; exit 1; }
+          test -f scripts/verify_source.py || { echo "::error::Missing scripts/verify_source.py; upload every file from the update ZIP, keeping folders and hidden files."; exit 1; }
           python3 scripts/verify_source.py
       - uses: actions/setup-python@v5
         with:
