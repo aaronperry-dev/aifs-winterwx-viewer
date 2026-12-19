@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 from winter_physics import (wet_bulb, es_water, layer_parts, ice_score, profile_diagnostics,
-                             bourgouin_probabilities,classify,snow_fraction,slr,G)
+                             bourgouin_probabilities,classify,snow_fraction,slr,melt_efficiency,dominant,G)
 import fetch_aifs_pipeline_2 as pipeline
 from validate_data import validate_cycle
 
@@ -76,6 +76,73 @@ class PhysicsTests(unittest.TestCase):
         r,_=slr(arr(-5),arr(-5),arr(800),t,q,{})
         self.assertTrue(4<=r.item()<=25)
 
+class ReviewRegressionTests(unittest.TestCase):
+    """Regressions for the schema-8 review fixes."""
+    def profile(self,temps,heights,rh=100,ps=(1000,925,850,700,600,500)):
+        t=dict(zip(ps,map(arr,temps)));z=dict(zip(ps,map(arr,heights)))
+        q={p:q_from_rh(t[p],p,rh) for p in ps}
+        return t,z,q
+    def test_wbz_is_highest_crossing_for_warm_nose(self):
+        # Cold surface, warm nose near 850 hPa: WBZ is the TOP of the warm nose.
+        t,z,q=self.profile([-3,-1,4,-6,-14,-24],[100,750,1500,3000,4200,5600])
+        d=profile_diagnostics(arr(-4),arr(-4),arr(0),arr(1010),t,z,q)
+        self.assertGreater(d[6].item(),1500);self.assertLess(d[6].item(),3000)
+    def test_wbz_zero_when_whole_column_freezing_and_simple_warm_case(self):
+        t,z,q=self.profile([-3,-6,-9,-15,-22,-30],[100,750,1500,3000,4200,5600])
+        self.assertEqual(profile_diagnostics(arr(-2),arr(-3),arr(0),arr(1010),t,z,q)[6].item(),0)
+        t,z,q=self.profile([8,4,0.5,-8,-15,-25],[100,750,1500,3000,4200,5600])
+        h=profile_diagnostics(arr(9),arr(8),arr(0),arr(1010),t,z,q)[6].item()
+        self.assertGreater(h,1400);self.assertLess(h,2400)
+    def test_saturated_tie_breaks_by_unclipped_score(self):
+        # Large RE: both PL and FZRA clip to 100; the stronger raw score wins.
+        for re,expected in [(100,4),(150,3)]:
+            probs,raw=bourgouin_probabilities(*map(arr,(20,re,20,100,-3)),return_raw=True)
+            self.assertEqual(probs[2].item(),100);self.assertEqual(probs[3].item(),100)
+            self.assertEqual(classify(probs,arr(5),raw=raw)[0].item(),expected)
+    def test_native_snow_share_suppresses_false_freezing_drizzle(self):
+        # No ice in cloud, all-subfreezing column: Birk gives FZDZ (100%).
+        args=map(arr,(0,0,0,0,-4))
+        probs,raw=bourgouin_probabilities(*args,return_raw=True)
+        self.assertEqual(classify(probs,arr(3),raw=raw)[0].item(),4)
+        # AIFS says the interval was 100% snow: treated as ice-initiated -> snow.
+        probs,raw=bourgouin_probabilities(*map(arr,(0,0,0,0,-4)),liquid_share=arr(0),return_raw=True)
+        self.assertEqual(probs[3].item(),0);self.assertEqual(probs[1].item(),100)
+        self.assertEqual(classify(probs,arr(3),raw=raw)[0].item(),2)
+        # Mostly snow (95%): still snow, not a near-zero-score freezing-rain pick.
+        probs,raw=bourgouin_probabilities(*map(arr,(0,0,0,0,-4)),liquid_share=arr(.05),return_raw=True)
+        self.assertEqual(classify(probs,arr(3),raw=raw)[0].item(),2)
+        # AIFS says liquid: genuine freezing drizzle kept.
+        probs,_=bourgouin_probabilities(*map(arr,(0,0,0,0,-4)),liquid_share=arr(1),return_raw=True)
+        self.assertEqual(probs[3].item(),100)
+    def test_sf_mix_band_only_where_profile_ambiguous(self):
+        snow=np.array([[[0.]],[[100.]],[[0.]],[[0.]]])
+        self.assertEqual(classify(snow,arr(5),sf_mm=arr(2.5),profile_ambiguous=np.array([[False]]))[1].item(),0)
+        self.assertEqual(classify(snow,arr(5),sf_mm=arr(2.5),profile_ambiguous=np.array([[True]]))[1].item(),1)
+    def test_melt_efficiency(self):
+        self.assertEqual(melt_efficiency(np.array(0.)).item(),1)
+        self.assertAlmostEqual(melt_efficiency(np.array(2.25)).item(),.5)
+        self.assertEqual(melt_efficiency(np.array(5.)).item(),0)
+    def test_interval_products_units_and_mass_consistency(self):
+        prev=dict(me=arr(0),re=arr(0),eme=arr(0),ice=arr(100),t2m=arr(-5),tw=arr(-6),peak=arr(-4),
+                  wbz=arr(0),thickness=arr(528),slr=arr(15),method="dgz_tw_omega",msl=arr(1004))
+        d=dict(prev,t2m=arr(-1),tw=arr(-2),slr=arr(11))
+        probs,_=pipeline.endpoint_probs(prev)
+        a,method,_=pipeline.interval_products(prev,d,probs,arr(10),arr(10))
+        self.assertEqual(method,"aifs_sf_dgz_tw_omega")
+        self.assertAlmostEqual(a["precip_6h_in"].item(),10/25.4,5)
+        self.assertAlmostEqual(a["swe_6h_in"].item(),10/25.4,5)
+        self.assertAlmostEqual(a["snow_6h_in"].item(),13*10/25.4,3)   # mean SLR 13:1
+        self.assertEqual(a["slr"].item(),13.0)
+        self.assertAlmostEqual(a["t2m_f"].item(),30.2,4);self.assertAlmostEqual(a["tw2m_f"].item(),28.4,4)
+        self.assertEqual(a["thickness_dam"].item(),528);self.assertEqual(a["msl_mb"].item(),1004)
+        self.assertEqual(a["ptype"].item(),2)
+        for k,v in a.items(): self.assertIn(k,pipeline.FIELDS)
+        # Warm ground: snow aloft but no accumulation at Tw >= 3 C.
+        warm=dict(d,tw=arr(3.5));warmprev=dict(prev,tw=arr(3.5))
+        a,_,_=pipeline.interval_products(warmprev,warm,probs,arr(10),arr(4))
+        self.assertEqual(a["snow_6h_in"].item(),0)
+
+
 class IngestionTests(unittest.TestCase):
     def test_accumulation_cumulative_interval_and_metadata(self):
         acc=pipeline.Accumulation("tp")
@@ -100,8 +167,9 @@ class IngestionTests(unittest.TestCase):
             def get(self,url,allow_404=False):return None
         with self.assertRaises(RuntimeError) as cm:pipeline.read_step(Fake(),dt.datetime(2026,12,18,12,tzinfo=dt.timezone.utc),6,"ecmwf")
         self.assertIn("all mirrors",str(cm.exception))
-    def test_incomplete_manifest_not_reusable(self):
+    def test_incomplete_or_older_schema_not_reusable(self):
         self.assertFalse(pipeline.valid_cached_cycle({"schema_version":5},Path(".")))
+        self.assertFalse(pipeline.valid_cached_cycle({"schema_version":7},Path(".")))
     def test_fixture_integrity(self):
         for root in (Path(__file__).parent/"fixtures", Path(__file__).parent/"fixtures/legacy"):
             m=json.loads((root/"data/manifest.json").read_text())
