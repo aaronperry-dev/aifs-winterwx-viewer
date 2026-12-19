@@ -72,7 +72,7 @@ MIRRORS = [
     ("aws", "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"),
     ("gcs", "https://storage.googleapis.com/ecmwf-open-data"),
 ]
-USER_AGENT = "aifs-winterwx-viewer/3.0 (+https://aaronperry-dev.github.io/aifs-winterwx-viewer/; polite sequential range client)"
+USER_AGENT = "aigfs-aifs-winterwx-viewer/3.0 (+https://aaronperry-dev.github.io/aigfs-aifs-winterwx-viewer/; polite sequential range client)"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("aifs-pipeline")
 
@@ -790,3 +790,4 @@ def main():
     update_latest(client,dt.datetime.now(dt.timezone.utc),docs,manifest,args.dry_run)
 
 if __name__=="__main__": main()
+
