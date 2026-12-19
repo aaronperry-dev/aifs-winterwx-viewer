@@ -1,0 +1,62 @@
+/* AIFS Winter Weather Viewer: same layout and look as the Live Radar + Precipitation Type and Winter Weather Blender pages. */
+:root { --bg: #fff; --panel: rgba(255,255,255,.94); --text: #1a2230; --muted: #5b6676; --border: #c5cdd8; --map: #cfe0ec; }
+body.dark { --bg: #151b23; --panel: rgba(24,31,40,.94); --text: #e6eaee; --muted: #9aa6b4; --border: #3a4655; --map: #0d1721; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; height: 100dvh; background: var(--bg); color: var(--text); font: 14px/1.4 "Segoe UI", system-ui, -apple-system, Arial, sans-serif; }
+header, footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 7px 12px; }
+header { border-bottom: 1px solid var(--border); } footer { border-top: 1px solid var(--border); padding-bottom: max(7px, env(safe-area-inset-bottom)); }
+h1 { font-size: 15px; margin: 0; } #status { color: var(--muted); font-size: 12.5px; } #status.old { color: #c0392b; font-weight: 700; }
+.spacer { flex: 1; }
+select, button, summary { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; min-height: 32px; cursor: pointer; }
+button:disabled, input:disabled, select:disabled { opacity: .45; cursor: default; }
+#layers { position: relative; } #layers summary { list-style: none; } #layers summary::-webkit-details-marker { display: none; }
+#layers div { position: absolute; right: 0; top: 36px; z-index: 1200; display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; white-space: nowrap; }
+#layers b { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.ln { display: inline-block; width: 20px; height: 3px; margin: 0 6px 0 2px; vertical-align: middle; box-shadow: 0 0 0 1px #fff; }
+.ln.mslp { background: #37474f; height: 2px; }
+.ln.thk { background: repeating-linear-gradient(90deg, #1d4ed8 0 5px, #fff 5px 7px, #b91c1c 7px 12px, #fff 12px 14px); }
+.ln.tw { background: linear-gradient(90deg, #e31a1c 50%, #1f4fd8 50%); }
+.ln.warm { background: repeating-linear-gradient(90deg, #e31a1c 0 4px, #fff 4px 6px, #1f4fd8 6px 10px, #fff 10px 12px); }
+main { position: relative; flex: 1; min-height: 0; }
+#map { position: absolute; inset: 0; background: var(--map); }
+#rngTime { flex: 1; min-width: 120px; } #rngOpacity { width: 100px; } #timeLabel { min-width: 240px; font-variant-numeric: tabular-nums; font-weight: 600; }
+
+/* legend: floating, bottom left, click to minimize */
+#legend { max-height: calc(100% - 40px); overflow: auto; position: absolute; left: 10px; bottom: 22px; z-index: 800; padding: 8px 11px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; font-size: 11.5px; cursor: pointer; max-width: calc(100% - 20px); }
+#legend.min > :not(.t) { display: none; }
+#legend.min .t::after { content: " \25B8"; }
+#legend b.t { display: block; font-size: 13px; margin-bottom: 1px; }
+#legend .sub { color: var(--muted); margin-bottom: 4px; }
+#legend .bins { display: flex; width: min(340px, 76vw); } #legend .bins i { flex: 1; font-style: normal; font-size: 9px; color: var(--muted); white-space: nowrap; }
+#legend .bins i b { display: block; height: 10px; }
+#legend .rate { display: flex; align-items: flex-start; gap: 7px; margin-bottom: 2px; } #legend .rate > span { width: 92px; font-weight: 600; }
+#legend .rate .bins { width: min(280px, 56vw); }
+#legend .lines { margin-top: 6px; border-top: 1px solid var(--border); padding-top: 4px; }
+#legend .lines div { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; } #legend .lines div > span:first-child { min-width: 92px; font-weight: 600; }
+#legend .lines i { display: inline-block; width: 18px; height: 3px; margin-right: 4px; vertical-align: middle; box-shadow: 0 0 0 1px #fff; }
+#legend .note { margin-top: 4px; color: var(--muted); max-width: 340px; white-space: normal; }
+
+/* hover value next to the cursor: type and value only */
+#tip { position: absolute; z-index: 900; pointer-events: none; white-space: nowrap; padding: 6px 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--border); box-shadow: 0 4px 16px rgba(0,0,0,.25); font-weight: 700; font-size: 14px; }
+#tip[hidden], #about[hidden], #point[hidden], #banner[hidden] { display: none; }
+
+/* point details (click) and About: top right panels */
+#point, #about { position: absolute; z-index: 1000; top: 10px; right: 10px; width: min(380px, calc(100% - 20px)); max-height: calc(100% - 20px); overflow: auto; padding: 12px 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; font-size: 12.5px; }
+#point h3, #about h3 { margin: 0 0 6px; font-size: 14px; }
+#point table { width: 100%; border-collapse: collapse; } #point td { padding: 3px 0; border-bottom: 1px solid var(--border); vertical-align: top; } #point td:last-child { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+#point .x, #about .x { float: right; min-height: 0; padding: 0 8px; }
+#about p { margin: 6px 0; }
+#banner { position: absolute; z-index: 1100; top: 10px; left: 50%; transform: translateX(-50%); max-width: min(460px, calc(100% - 24px)); padding: 8px 12px; border-radius: 10px; background: #fde68a; color: #1a2230; border: 1px solid #d4a017; font-size: 12.5px; }
+.leaflet-container { font: inherit; }
+
+@media (max-width: 700px) {
+  h1 { width: 100%; } .spacer { display: none; } #timeLabel { width: 100%; min-width: 0; }
+  header { gap: 5px 8px; padding: 5px 8px; font-size: 12.5px; } select, button, summary { padding: 2px 8px; min-height: 28px; } #rngOpacity { width: 80px; }
+  #legend .bins { width: 80vw; } #legend .rate .bins { width: 58vw; }
+}
+#layers .hint { font-size: 11px; color: var(--muted); }
+body.dark .leaflet-control-attribution, body.dark .leaflet-control-scale-line { background: rgba(24,31,40,.8); color: var(--muted); border-color: var(--border); }
+body.dark .leaflet-control-attribution a { color: #8dbfe6; }
+body.dark .leaflet-bar a { background: var(--bg); color: var(--text); border-color: var(--border); }
+@media (max-width: 700px) { .leaflet-control-attribution { font-size: 9px; line-height: 1.25; } #legend { bottom: 44px; } }
