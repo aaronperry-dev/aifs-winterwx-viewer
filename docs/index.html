@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AIFS Winter Weather Viewer</title>
-<meta name="description" content="ECMWF AIFS Single 0.25° winter weather viewer: modified Bourgouin precipitation type with sea-level pressure (mb), 1000–500 mb thickness (dam) and wet-bulb lines, plus 6/12/24-hour and run-total snowfall and precipitation in inches.">
+<title>AIFS + AIGFS Winter Weather Viewer</title>
+<meta name="description" content="ECMWF AIFS Single and NOAA AIGFS 0.25° winter weather viewer: modified Bourgouin precipitation type with sea-level pressure (mb), 1000–500 mb thickness (dam) and wet-bulb lines, plus 6/12/24-hour and run-total snowfall and precipitation in inches.">
 <link rel="canonical" href="https://aaronperry-dev.github.io/aifs-winterwx-viewer/">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="leaflet.css">
@@ -12,9 +12,11 @@
 </head>
 <body>
 <header>
-  <h1>AIFS Winter Weather Viewer</h1>
+  <h1>AIFS + AIGFS Winter Weather Viewer</h1>
   <span id="status">Loading&hellip;</span>
   <span class="spacer"></span>
+  <label>Model
+    <select id="selModel"><option value="aifs">ECMWF AIFS</option><option value="aigfs">NOAA AIGFS</option></select></label>
   <label>Product
     <select id="selProduct">
       <option value="ptype">6-Hour Precip Rate &amp; Ending Type</option>

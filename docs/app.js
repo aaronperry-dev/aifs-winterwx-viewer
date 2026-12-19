@@ -62,6 +62,8 @@ const S = {
   frame: null, grid: null, aux: null, max: 0, steps: [], shownProduct: null, iso: {}, hl: [], point: null,
 };
 const state = S;
+S.model = 'aifs';
+const MODELS = { aifs: { name: 'ECMWF AIFS', base: '', credit: 'ECMWF AIFS Single (CC-BY-4.0)' }, aigfs: { name: 'NOAA AIGFS', base: 'aigfs/', credit: 'NOAA AIGFS' } };
 const isLegacy = () => !!(S.cycle && (S.cycle.schema_version || 0) < FrameCodec.CURRENT);
 const has = (name) => !!(S.frame && S.frame.arrays[name] && S.frame.arrays[name].some(Number.isFinite));
 
@@ -441,7 +443,7 @@ map.fitBounds(REGIONS.conus);
 map.setMaxBounds([[15, -140], [59, -50]]);
 L.control.scale({ metric: false, position: 'bottomright' }).addTo(map);
 map.attributionControl.setPrefix(false);
-map.attributionControl.addAttribution(`ECMWF AIFS Single (CC-BY-4.0) &middot; Natural Earth &middot; GeoNames &middot; ${CREDIT}`);
+map.attributionControl.addAttribution(`ECMWF AIFS Single (CC-BY-4.0) &middot; NOAA AIGFS &middot; Natural Earth &middot; GeoNames &middot; ${CREDIT}`);
 BM.init(map);
 BM.load('basemap.json');
 
@@ -799,9 +801,10 @@ function about() {
   const c = S.cycle, sm = (S.frame && S.frame.header.snow_method) || (c && c.snow_method) || '';
   $('#about').innerHTML = `<button class="x" type="button" aria-label="Close">×</button><h3>About this viewer</h3>
     ${isLegacy() ? `<p><b>Older cycle (schema v${c.schema_version}).</b> Built with the previous algorithm; the next pipeline run replaces it.</p>` : ''}
-    <p><b>Data:</b> the newest complete ECMWF AIFS Single (0.25°) 00Z or 12Z run, F006–F240 in 6-hour steps. Units: inches, in/hr, °F, feet; pressure in mb, thickness in dam.</p>
+    <p><b>Data:</b> the newest complete ${S.model === 'aigfs' ? 'NOAA AIGFS (operational AI GFS, 0.25°, from NOMADS)' : 'ECMWF AIFS Single (0.25°)'} 00Z or 12Z run, F006–F240 in 6-hour steps. Switch models with the Model menu. Units: inches, in/hr, °F, feet; pressure in mb, thickness in dam.</p>
     <p><b>Precip rate &amp; type:</b> the 6-hour liquid equivalent ÷ 6, colored by the type at the end of the interval. Type is the Birk et al. (2021) modified Bourgouin method on wet-bulb melting and refreezing energies from the terrain up through 200 mb, with the cloud-ice check. Ties at 100% use the unclipped score, and the AIFS native snow share counts as evidence of ice in cloud. Less than 0.024" in 6 h gets no type. <b>Mix</b> = a second type ≥ 25%, a confident change since the last step, or a 15–85% native snow share where the profile is marginal.</p>
     <p><b>Snowfall:</b> ${sm.startsWith('aifs_sf_') || !sm ? 'AIFS native snowfall water equivalent' : 'thermal snow share of total precipitation'} × a DGZ / ice-saturation / ascent / surface-wet-bulb snow ratio (4:1–25:1) × ground-melt efficiency (1 at a 34.7°F surface wet-bulb, 0 at 37.4°F).</p>
+    ${S.model === 'aigfs' ? '<p><b>AIGFS differences:</b> AIGFS publishes no snowfall, 2-m dewpoint, surface pressure or terrain. Snow water equivalent is total precipitation × the Bourgouin snow share (snow score ÷ all scores, averaged over the interval); surface pressure comes from MSLP and the ECMWF 0.25° terrain; 2-m dewpoint from the specific humidity at the surface. Without a native snow share, a column with no melting layer over a sub-freezing surface is treated as ice-initiated (snow), so freezing drizzle from ice-free cloud is not diagnosed; warm-nose freezing rain and sleet are unaffected.</p>' : ''}
     <p><b>Lines:</b> sea-level pressure every 4 mb with H/L centers; 1000–500 mb thickness every 6 dam (540 bold); surface wet-bulb 32°F (red) and 28°F (blue), and the same values dashed for the warmest wet-bulb between 925 and 700 mb. A dashed red line on the warm side of a cold surface means a warm nose: sleet or freezing rain.</p>
     <p>Hover for the value; click a point for every field there. Space plays, arrow keys step, Esc closes panels.</p>
     <p>${CREDIT}. Forecast data © ECMWF, CC-BY-4.0. Base map: Natural Earth, GeoNames, US Census Bureau.</p>`;
@@ -819,7 +822,7 @@ function statusText() {
   const init = new Date(c.init_time_utc), age = (Date.now() - init) / 3.6e6;
   const day = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(init);
   const st = $('#status');
-  st.textContent = `${c.cycle} ${day} run · F006–F${String(c.steps[c.steps.length - 1]).padStart(3, '0')}${c.source_channel === 'synthetic-demo' ? ' · DEMO DATA' : ''}${isLegacy() ? ' · Older algorithm (rebuilt on next pipeline run)' : ''}${age > 30 ? ' · old run' : ''}`;
+  st.textContent = `${MODELS[S.model].name} · ${c.cycle} ${day} run · F006–F${String(c.steps[c.steps.length - 1]).padStart(3, '0')}${c.source_channel === 'synthetic-demo' ? ' · DEMO DATA' : ''}${isLegacy() ? ' · Older algorithm (rebuilt on next pipeline run)' : ''}${age > 30 ? ' · old run' : ''}`;
   st.classList.toggle('old', age > 30);
 }
 function banner(msg) { const b = $('#banner'); b.textContent = msg || ''; b.hidden = !msg; }
@@ -956,7 +959,7 @@ function exportPng() {
   ctx.restore(); ctx.globalAlpha = 1;
   ctx.fillStyle = ink; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
   const title = $('#legend .t') ? $('#legend .t').textContent.replace(' ▸', '') : '';
-  ctx.font = `700 17px ${FONT}`; ctx.fillText(`ECMWF AIFS · ${title}`, 12, 22);
+  ctx.font = `700 17px ${FONT}`; ctx.fillText(`${MODELS[S.model].name} · ${title}`, 12, 22);
   ctx.font = `500 12px ${FONT}`; ctx.fillStyle = muted; ctx.fillText(`${$('#status').textContent}  ·  Valid ${timeText(S.frame.header.valid_time_utc, S.frame.header.step_h)}`, 12, 40);
   const fy = headH + mapH, rowW = Math.min(W - 160, 560);
   const strip = (y, label, labels, colors) => {
@@ -970,9 +973,9 @@ function exportPng() {
   else if (S.product === 'snow') strip(fy + 12, '', SNOW_BINS.map((v, k) => (k === SNOW_BINS.length - 1 ? '36+' : String(v))), SNOW_COLORS);
   else strip(fy + 12, '', QPF_BINS.map((v, k) => (k === QPF_BINS.length - 1 ? '30+' : String(v))), QPF_COLORS);
   ctx.font = `500 10.5px ${FONT}`; ctx.fillStyle = muted;
-  ctx.fillText(`${S.product === 'ptype' ? 'in/hr, 6-hour average' : 'inches'} · ${CREDIT} · ECMWF AIFS (CC-BY-4.0) · Natural Earth`, 12, out.height - 10);
+  ctx.fillText(`${S.product === 'ptype' ? 'in/hr, 6-hour average' : 'inches'} · ${CREDIT} · ${MODELS[S.model].credit} · Natural Earth`, 12, out.height - 10);
   const a = document.createElement('a');
-  a.download = `aifs_${S.cycle.id}_${S.product === 'ptype' ? 'ptype6h' : S.product + S.windowH + 'h'}_f${String(S.frame.header.step_h).padStart(3, '0')}.png`;
+  a.download = `${S.model}_${S.cycle.id}_${S.product === 'ptype' ? 'ptype6h' : S.product + S.windowH + 'h'}_f${String(S.frame.header.step_h).padStart(3, '0')}.png`;
   a.href = out.toDataURL('image/png'); a.click();
 }
 $('#btnPng').onclick = exportPng;
@@ -980,13 +983,14 @@ $('#btnPng').onclick = exportPng;
 // ---------------------------------------------------------------- shareable link: product, window, hour and view
 function saveHash() {
   if (!S.cycle) return;
-  const c = map.getCenter(), p = new URLSearchParams({ product: S.product, window: String(S.windowH), hour: String(S.cycle.steps[S.stepIdx]), lat: c.lat.toFixed(2), lon: c.lng.toFixed(2), zoom: String(map.getZoom()) });
+  const c = map.getCenter(), p = new URLSearchParams({ model: S.model, product: S.product, window: String(S.windowH), hour: String(S.cycle.steps[S.stepIdx]), lat: c.lat.toFixed(2), lon: c.lng.toFixed(2), zoom: String(map.getZoom()) });
   history.replaceState(null, '', '#' + p.toString());
 }
 map.on('moveend', saveHash);
 function loadHash() {
   const p = new URLSearchParams(location.hash.slice(1)), h = {};
   if (['ptype', 'snow', 'precip'].includes(p.get('product'))) h.product = p.get('product');
+  if (MODELS[p.get('model')]) h.model = p.get('model');
   if (['6', '12', '24', 'total'].includes(p.get('window'))) h.window = p.get('window');
   if (p.get('hour') && isFinite(+p.get('hour'))) h.hour = +p.get('hour');
   if (['lat', 'lon', 'zoom'].every((k) => p.get(k) && isFinite(+p.get(k)))) map.setView([+p.get('lat'), +p.get('lon')], +p.get('zoom'));
@@ -1003,16 +1007,32 @@ async function init() {
   if (h.window) { S.windowH = h.window === 'total' ? 'total' : +h.window; $('#selWindow').value = h.window; }
   syncWindow(); legend();
   try {
-    const r = await fetch('data/manifest.json', { cache: 'no-store' });
-    if (!r.ok) throw Error(`HTTP ${r.status}`);
-    S.manifest = await r.json();
-    if (!S.manifest.cycles || !S.manifest.cycles.length) { $('#status').textContent = 'No forecast yet'; banner('No forecast cycle yet: run the "Update & Deploy AIFS WinterWx Viewer" workflow.'); return; }
-    S.cycle = S.manifest.cycles[0];
-    $('#rngTime').max = String(S.cycle.steps.length - 1);
-    statusText();
-    const j = h.hour ? S.cycle.steps.indexOf(h.hour) : -1;
-    show(j >= 0 ? j : Math.min(3, S.cycle.steps.length - 1));
-  } catch (err) { $('#status').textContent = 'No data'; banner(`Could not load data/manifest.json (${err.message}).`); }
+    if (h.model) { S.model = h.model; $('#selModel').value = h.model; }
+    await loadModel(h.hour);
+  } catch (err) { $('#status').textContent = 'No data'; banner(`Could not load the ${MODELS[S.model].name} forecast (${err.message}).`); }
 }
+// Each model has its own folder (AIFS: data/, AIGFS: aigfs/data/) with the same schema-8 manifest and frames.
+async function loadModel(hour) {
+  const m = MODELS[S.model];
+  play(false); S.frame = null; S.grid = null; S.contourCache.clear(); redraw();
+  const r = await fetch(m.base + 'data/manifest.json', { cache: 'no-store' });
+  if (!r.ok) throw Error(`HTTP ${r.status}`);
+  const manifest = await r.json();
+  if (!manifest.cycles || !manifest.cycles.length) { $('#status').textContent = `${m.name}: no forecast yet`; banner(`No ${m.name} cycle published yet.`); return; }
+  const c = manifest.cycles[0];
+  // file paths are relative to the model's folder; prefixing keeps every cache key model-specific
+  S.cycle = Object.assign({}, c, { files: Object.fromEntries(Object.entries(c.files).map(([k, v]) => [k, m.base + v])), revision: m.base + (c.revision || c.id) });
+  S.manifest = manifest;
+  $('#rngTime').max = String(S.cycle.steps.length - 1);
+  statusText(); banner('');
+  const want = hour != null ? hour : (S.frame ? null : S.cycle.steps[S.stepIdx]);
+  const j = want != null ? S.cycle.steps.indexOf(want) : -1;
+  await show(j >= 0 ? j : Math.min(3, S.cycle.steps.length - 1));
+}
+$('#selModel').onchange = (e) => {
+  const hour = S.cycle ? S.cycle.steps[S.stepIdx] : null;
+  S.model = e.target.value;
+  loadModel(hour).catch((err) => banner(`Could not load the ${MODELS[S.model].name} forecast (${err.message}).`));
+};
 init();
 })();
