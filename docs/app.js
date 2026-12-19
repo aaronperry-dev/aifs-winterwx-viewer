@@ -63,7 +63,15 @@ const S = {
 };
 const state = S;
 S.model = 'aifs';
-const MODELS = { aifs: { name: 'ECMWF AIFS', base: '', credit: 'ECMWF AIFS Single (CC-BY-4.0)' }, aigfs: { name: 'NOAA AIGFS', base: 'aigfs/', credit: 'NOAA AIGFS' } };
+const MODELS = { aifs: { name: 'ECMWF AIFS', base: '', credit: 'ECMWF AIFS Single (CC-BY-4.0)' }, aigfs: { name: 'NOAA AIGFS', base: 'aigfs/', credit: 'NOAA AIGFS' },
+  blend: { name: 'AIFS + AIGFS Blend', combo: true, credit: 'ECMWF AIFS Single (CC-BY-4.0) · NOAA AIGFS' },
+  diff: { name: 'AIGFS − AIFS', combo: true, credit: 'ECMWF AIFS Single (CC-BY-4.0) · NOAA AIGFS' } };
+// Difference ramps (AIGFS − AIFS): purple where AIGFS is higher, orange where AIFS is higher; |diff| below the first step is blank.
+const DIFF_STEPS = { precip: [0.1, 0.25, 0.5, 1, 2, 4], snow: [1, 2, 4, 8, 12, 18] };
+const DIFF_POS = ['#d8daeb', '#b2abd2', '#9884c4', '#8073ac', '#5e3c99', '#3b1f6e'], DIFF_NEG = ['#fee0b6', '#fdb863', '#f59e2a', '#e66101', '#b84a00', '#7a3100'];
+const RGB_DPOS = DIFF_POS.map((h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]);
+const RGB_DNEG = DIFF_NEG.map((h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]);
+const isDiff = () => S.model === 'diff' && S.product !== 'ptype';
 const isLegacy = () => !!(S.cycle && (S.cycle.schema_version || 0) < FrameCodec.CURRENT);
 const has = (name) => !!(S.frame && S.frame.arrays[name] && S.frame.arrays[name].some(Number.isFinite));
 
@@ -391,6 +399,7 @@ function lruSet(cache,key,value,limit) {
   while (cache.size>limit) cache.delete(cache.keys().next().value);
 }
 async function loadStepFrame(cycle, stepH) {
+  if (cycle.comps) return comboFrame(cycle, stepH);
   const url=cycle.files[String(stepH)];
   if (!url) throw Error("Missing forecast step "+stepH);
   const key=url;
@@ -435,6 +444,105 @@ async function cumulativeGrid(cycle, stepH, field, requestId) {
   return total;
 }
 
+// ---------------------------------------------------------------- AIFS + AIGFS blend
+// Local probability-matched mean (Ebert 2001; Clark 2017, local version). The two-model mean sets WHERE precipitation falls;
+// within each ~10° neighborhood its values are replaced, rank for rank, by the pooled distribution of both models (each
+// adjacent pair of pooled values averaged). Placement comes from the consensus, amounts keep the sharper model's peaks
+// instead of the flattened average, and the neighborhood total equals the plain mean's total.
+const PMM_TILE = 8, PMM_HALO = 16;
+function lpmm(a, b, nx, ny) {
+  const out = new Float32Array(nx * ny);
+  const lowerBound = (arr, v) => { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < v) lo = m + 1; else hi = m; } return lo; };
+  const upperBound = (arr, v) => { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] <= v) lo = m + 1; else hi = m; } return lo; };
+  for (let r0 = 0; r0 < ny; r0 += PMM_TILE) for (let c0 = 0; c0 < nx; c0 += PMM_TILE) {
+    const ra = Math.max(0, r0 - PMM_HALO), rb = Math.min(ny, r0 + PMM_TILE + PMM_HALO), ca = Math.max(0, c0 - PMM_HALO), cb = Math.min(nx, c0 + PMM_TILE + PMM_HALO);
+    const mean = [], pool = [];
+    for (let r = ra; r < rb; r++) for (let c = ca; c < cb; c++) {
+      const i = r * nx + c, x = a[i], y = b[i];
+      if (Number.isFinite(x) && Number.isFinite(y)) { mean.push((x + y) / 2); pool.push(x, y); }
+    }
+    const M = Float32Array.from(mean).sort(), P = Float32Array.from(pool).sort();
+    for (let r = r0; r < Math.min(ny, r0 + PMM_TILE); r++) for (let c = c0; c < Math.min(nx, c0 + PMM_TILE); c++) {
+      const i = r * nx + c, x = a[i], y = b[i];
+      if (!Number.isFinite(x) || !Number.isFinite(y)) { out[i] = Number.isFinite(x) ? x : y; continue; }
+      const v = Math.fround((x + y) / 2);
+      if (v <= 0) { out[i] = 0; continue; }
+      const k = (lowerBound(M, v) + upperBound(M, v) - 1) >> 1;          // mid-rank of ties
+      out[i] = (P[2 * k] + P[2 * k + 1]) / 2;
+    }
+  }
+  return out;
+}
+const PROBS = ['ptype_rain_prob', 'ptype_snow_prob', 'ptype_sleet_prob', 'ptype_frzr_prob'];
+const WET_6H = 0.024;
+function blendArrays(A, G, nx, ny) {
+  const out = {}, n = nx * ny;
+  for (const k of Object.keys(A)) {
+    const x = A[k], y = G[k];
+    if (!y || k === 'ptype' || k === 'ptype_mix' || PROBS.includes(k)) continue;
+    if (['precip_6h_in', 'swe_6h_in', 'snow_6h_in'].includes(k)) { out[k] = lpmm(x, y, nx, ny); continue; }
+    const o = new Float32Array(n);
+    for (let i = 0; i < n; i++) o[i] = Number.isFinite(x[i]) && Number.isFinite(y[i]) ? (x[i] + y[i]) / 2 : (Number.isFinite(x[i]) ? x[i] : y[i]);
+    out[k] = o;
+  }
+  // Type: average the type scores of the models that are wet there and take the top one; "Mix" where the models disagree.
+  if (A.ptype && G.ptype && A.ptype_rain_prob && G.ptype_rain_prob) {
+    const pt = new Uint8Array(n), mix = new Uint8Array(n), pr = PROBS.map(() => new Uint8Array(n)), wetP = out.precip_6h_in;
+    for (let i = 0; i < n; i++) {
+      const wa = A.ptype[i] > 0, wg = G.ptype[i] > 0, w = (wa ? 1 : 0) + (wg ? 1 : 0);
+      let best = 0, top = -1;
+      for (let t = 0; t < 4; t++) {
+        const v = w ? ((wa ? A[PROBS[t]][i] : 0) + (wg ? G[PROBS[t]][i] : 0)) / w : (A[PROBS[t]][i] + G[PROBS[t]][i]) / 2;
+        pr[t][i] = Math.round(v);
+        if (v > top) { top = v; best = t + 1; }
+      }
+      if (!w || !(wetP[i] >= WET_6H)) continue;
+      pt[i] = best;
+      mix[i] = (wa && wg && A.ptype[i] !== G.ptype[i]) || (wa && A.ptype_mix && A.ptype_mix[i]) || (wg && G.ptype_mix && G.ptype_mix[i]) ? 1 : 0;
+    }
+    out.ptype = pt; out.ptype_mix = mix; PROBS.forEach((k, t) => { out[k] = pr[t]; });
+  }
+  return out;
+}
+async function comboFrame(cycle, stepH) {
+  const key = 'combo|' + cycle.revision + '|' + stepH;
+  if (state.cache.has(key)) { const f = state.cache.get(key); lruSet(state.cache, key, f, FRAME_CACHE_LIMIT); return f; }
+  if (state.inFlight.has(key)) return state.inFlight.get(key);
+  const task = (async () => {
+    const [fa, fg] = await Promise.all(cycle.comps.map((c) => loadStepFrame(c.cycle, stepH + c.off)));
+    const { nx, ny } = cycle.grid, late = cycle.comps.find((c) => !c.off);
+    const frame = { header: Object.assign({}, (late === cycle.comps[0] ? fa : fg).header, { cycle_id: cycle.id, step_h: stepH }), arrays: blendArrays(fa.arrays, fg.arrays, nx, ny), parts: [fa, fg] };
+    lruSet(state.cache, key, frame, FRAME_CACHE_LIMIT);
+    return frame;
+  })();
+  state.inFlight.set(key, task);
+  try { return await task; } finally { state.inFlight.delete(key); }
+}
+// One model's sum over the blend's window: hours are counted from the newer run's start, so the older run is offset and its
+// run total starts at the same time (its accumulation before the newer run began is subtracted).
+async function compSums(comp, stepH, fields, requestId) {
+  const c = comp.cycle, o = comp.off, n = c.grid.nx * c.grid.ny;
+  if (S.windowH === 'total') {
+    return Promise.all(fields.map(async (f) => {
+      const t = await cumulativeGrid(c, stepH + o, f, requestId);
+      if (!t || !o) return t;
+      const base = await cumulativeGrid(c, o, f, requestId); if (!base) return null;
+      const out = new Float32Array(n); for (let i = 0; i < n; i++) out[i] = t[i] - base[i]; return out;
+    }));
+  }
+  const frames = await Promise.all(windowSteps(S.cycle, stepH).map((s) => loadStepFrame(c, s + o)));
+  return fields.map((f) => { const out = new Float32Array(n); for (const fr of frames) { const a = fr.arrays[f]; for (let i = 0; i < n; i++) out[i] += a[i]; } return out; });
+}
+async function comboSums(cycle, stepH, fields, requestId) {
+  const [sa, sg] = await Promise.all(cycle.comps.map((c) => compSums(c, stepH, fields, requestId)));
+  if (sa.some((x) => !x) || sg.some((x) => !x)) return null;
+  const { nx, ny } = cycle.grid, n = nx * ny;
+  const merged = fields.map((f, k) => {
+    if (S.model !== 'diff') return lpmm(sa[k], sg[k], nx, ny);
+    const d = new Float32Array(n); for (let i = 0; i < n; i++) d[i] = sg[k][i] - sa[k][i]; return d;
+  });
+  return { merged, parts: [sa[0], sg[0]] };
+}
 
 // ---------------------------------------------------------------- map and its panes
 const map = L.map('map', { minZoom: 3, maxZoom: 10, zoomSnap: 0.5, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false });
@@ -461,6 +569,10 @@ function fit(c) {          // canvas exactly over the map window; returns a cont
 // ---------------------------------------------------------------- forecast colors
 function colorAt(i, v) {          // [r,g,b] or null for cell i with mapped value v
   if (!Number.isFinite(v)) return null;
+  if (isDiff()) {
+    const k = binOf(DIFF_STEPS[S.product], Math.abs(v));
+    return k < 0 ? null : (v > 0 ? RGB_DPOS : RGB_DNEG)[k];
+  }
   if (S.product === 'ptype') {
     if (v < RATE_BINS[0]) return null;
     const a = S.frame.arrays, raw = a.ptype ? a.ptype[i] : 0;
@@ -712,9 +824,16 @@ function legend() {
     html = '<b class="t">6-Hour Precip Rate &amp; Ending Type</b>'
       + `<div class="sub">in/hr, 6-hour average liquid equivalent${S.frame ? ` · max ${U.rate(S.max)}` : ''}</div>`
       + TYPE_ORDER.map((c) => `<div class="rate"><span>${TYPE_NAME[c]}</span>${bins(RATE_TICKS, RATE_COLORS[c])}</div>`).join('');
+  } else if (isDiff()) {
+    const snow = S.product === 'snow', f = snow ? U.snow : U.precip, st = DIFF_STEPS[S.product];
+    const win = S.windowH === 'total' ? `Total since ${S.cycle ? S.cycle.startLabel : ""}` : `${S.windowH}-Hour`, lab = (v) => String(v).replace(/^0\./, '.');
+    html = `<b class="t">${win} ${snow ? 'Snowfall' : 'Precipitation'}: AIGFS − AIFS</b>`
+      + `<div class="sub">inches${snow ? '' : ' of liquid'}${S.frame ? ` · range ${f(S.min)}" to +${f(S.max)}"` : ''}</div>`
+      + `<div class="rate"><span>AIGFS higher</span>${bins(st.map((v) => '+' + lab(v)), DIFF_POS)}</div>`
+      + `<div class="rate"><span>AIFS higher</span>${bins(st.map((v) => '−' + lab(v)), DIFF_NEG)}</div>`;
   } else {
     const snow = S.product === 'snow', h = S.steps.length * 6, total = S.windowH === 'total';
-    const win = total ? `Run Total (F000–F${String(h).padStart(3, '0')})` : `${S.windowH}-Hour`;
+    const win = total ? (S.cycle && S.cycle.comps ? `Blend Total since ${S.cycle ? S.cycle.startLabel : ""}` : `Run Total (F000–F${String(h).padStart(3, '0')})`) : `${S.cycle && S.cycle.comps ? "Blend " : ""}${S.windowH}-Hour`;
     const part = !total && h && h < S.windowH ? ` · first ${h} h only` : '';
     html = `<b class="t">${win} ${snow ? 'Snowfall' : 'Total Precipitation'}</b>`
       + `<div class="sub">inches${snow ? '' : ' of liquid'}${S.frame ? ` · max ${snow ? U.snow(S.max) : U.precip(S.max)}"` : ''}${part}</div>`
@@ -746,6 +865,7 @@ function valueText(ll) {          // "Type - value", nothing where there is noth
   if (i < 0) return null;
   if (S.product === 'ptype') { const t = typeOf(i); return t ? `${TYPE_NAME[t]} - ${U.rate(S.grid[i])} in/hr` : null; }
   const v = sampleBilinear(S.grid, ll.lat, ll.lng);
+  if (isDiff()) { const f = S.product === 'snow' ? U.snow : U.precip; return Math.abs(v) >= DIFF_STEPS[S.product][0] / 2 ? `AIGFS − AIFS: ${v > 0 ? '+' : '−'}${f(Math.abs(v))} in` : null; }
   if (S.product === 'snow') return v >= 0.05 ? `Snowfall - ${U.snow(v)} in` : null;
   return v >= 0.005 ? `Precipitation - ${U.precip(v)} in` : null;
 }
@@ -776,11 +896,18 @@ function showPoint() {
   const deg = (k) => `${U.degF(a[k][i])}°F`;
   if (S.product === 'ptype') {
     row('6-h average rate', `${U.rate(S.grid[i])} in/hr`); row('6-h liquid', `${U.precip(a.precip_6h_in[i])}"`);
+    if (S.frame.parts) { const [x, y] = S.frame.parts.map((p) => p.arrays); row('AIFS · AIGFS 6-h liquid, type', `${U.precip(x.precip_6h_in[i])}" ${TYPE_NAME[x.ptype[i]]} · ${U.precip(y.precip_6h_in[i])}" ${TYPE_NAME[y.ptype[i]]}`); }
     if (num('swe_6h_in') && a.swe_6h_in[i] > 0) row('6-h snow, SWE, SLR', `${U.snow(a.snow_6h_in[i])}" · ${U.precip(a.swe_6h_in[i])}" · ${a.slr[i].toFixed(1)}:1`);
   } else {
-    const v = sampleBilinear(S.grid, ll.lat, ll.lng), win = S.windowH === 'total' ? 'Run-total' : `${S.windowH}-h`;
-    row(`${win} ${S.product === 'snow' ? 'snowfall' : 'precipitation'}`, `${S.product === 'snow' ? U.snow(v) : U.precip(v)}"`);
-    if (S.product === 'snow' && S.aux) { const swe = sampleBilinear(S.aux, ll.lat, ll.lng); row('Snow water equivalent', `${U.precip(swe)}"`); if (swe > 0.001) row('Effective snow ratio', `${(v / swe).toFixed(1)}:1`); }
+    const v = sampleBilinear(S.grid, ll.lat, ll.lng), win = S.windowH === 'total' ? (S.parts ? 'Total' : 'Run-total') : `${S.windowH}-h`;
+    const f = S.product === 'snow' ? U.snow : U.precip;
+    if (S.parts) {
+      const pa = sampleBilinear(S.parts[0], ll.lat, ll.lng), pg = sampleBilinear(S.parts[1], ll.lat, ll.lng);
+      if (S.model === 'diff') row(`${win} AIGFS − AIFS`, `${v >= 0 ? '+' : '−'}${f(Math.abs(v))}"`);
+      else row(`${win} ${S.product === 'snow' ? 'snowfall' : 'precipitation'} (blend)`, `${f(v)}"`);
+      row('AIFS · AIGFS · plain mean', `${f(pa)}" · ${f(pg)}" · ${f((pa + pg) / 2)}"`);
+    } else row(`${win} ${S.product === 'snow' ? 'snowfall' : 'precipitation'}`, `${f(v)}"`);
+    if (S.product === 'snow' && S.aux && !S.parts) { const swe = sampleBilinear(S.aux, ll.lat, ll.lng); row('Snow water equivalent', `${U.precip(swe)}"`); if (swe > 0.001) row('Effective snow ratio', `${(v / swe).toFixed(1)}:1`); }
   }
   row('Type at valid time', TYPE_NAME[t]);
   if (a.ptype_rain_prob) row('Scores RA / SN / PL / FZRA', [a.ptype_rain_prob, a.ptype_snow_prob, a.ptype_sleet_prob, a.ptype_frzr_prob].map((x) => U.percent(x[i])).join(' / '));
@@ -805,6 +932,7 @@ function about() {
     <p><b>Precip rate &amp; type:</b> the 6-hour liquid equivalent ÷ 6, colored by the type at the end of the interval. Type is the Birk et al. (2021) modified Bourgouin method on wet-bulb melting and refreezing energies from the terrain up through 200 mb, with the cloud-ice check. Ties at 100% use the unclipped score, and the AIFS native snow share counts as evidence of ice in cloud. Less than 0.024" in 6 h gets no type. <b>Mix</b> = a second type ≥ 25%, a confident change since the last step, or a 15–85% native snow share where the profile is marginal.</p>
     <p><b>Snowfall:</b> ${sm.startsWith('aifs_sf_') || !sm ? 'AIFS native snowfall water equivalent' : 'thermal snow share of total precipitation'} × a DGZ / ice-saturation / ascent / surface-wet-bulb snow ratio (4:1–25:1) × ground-melt efficiency (1 at a 34.7°F surface wet-bulb, 0 at 37.4°F).</p>
     ${S.model === 'aigfs' ? '<p><b>AIGFS differences:</b> AIGFS publishes no snowfall, 2-m dewpoint, surface pressure or terrain. Snow water equivalent is total precipitation × the Bourgouin snow share (snow score ÷ all scores, averaged over the interval); surface pressure comes from MSLP and the ECMWF 0.25° terrain; 2-m dewpoint from the specific humidity at the surface. Without a native snow share, a column with no melting layer over a sub-freezing surface is treated as ice-initiated (snow), so freezing drizzle from ice-free cloud is not diagnosed; warm-nose freezing rain and sleet are unaffected.</p>' : ''}
+    ${MODELS[S.model].combo ? '<p><b>Blend and difference:</b> both models at the same valid time, totals counted from the start of the newer run. The blend\'s precipitation, snow water and snowfall use a local probability-matched mean: the two-model average decides where it falls, and within each ~10° neighborhood the amounts are reassigned, rank for rank, from both models\' values pooled together, so the heavier cores are kept instead of being averaged down while the area total matches the plain average. Type is the top of the type scores averaged over the models that are wet there; <b>Mix</b> where the models give different types. Pressure, thickness and wet-bulb lines are plain averages. Click a point to see each model\'s value. The difference map is AIGFS minus AIFS: purple where AIGFS is higher, orange where AIFS is higher.</p>' : ''}
     <p><b>Lines:</b> sea-level pressure every 4 mb with H/L centers; 1000–500 mb thickness every 6 dam (540 bold); surface wet-bulb 32°F (red) and 28°F (blue), and the same values dashed for the warmest wet-bulb between 925 and 700 mb. A dashed red line on the warm side of a cold surface means a warm nose: sleet or freezing rain.</p>
     <p>Hover for the value; click a point for every field there. Space plays, arrow keys step, Esc closes panels.</p>
     <p>${CREDIT}. Forecast data © ECMWF, CC-BY-4.0. Base map: Natural Earth, GeoNames, US Census Bureau.</p>`;
@@ -822,6 +950,7 @@ function statusText() {
   const init = new Date(c.init_time_utc), age = (Date.now() - init) / 3.6e6;
   const day = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(init);
   const st = $('#status');
+  if (c.comps) { st.textContent = `${MODELS[S.model].name} · ${c.label} · hours from ${c.startLabel}`; st.classList.toggle('old', age > 30); return; }
   st.textContent = `${MODELS[S.model].name} · ${c.cycle} ${day} run · F006–F${String(c.steps[c.steps.length - 1]).padStart(3, '0')}${c.source_channel === 'synthetic-demo' ? ' · DEMO DATA' : ''}${isLegacy() ? ' · Older algorithm (rebuilt on next pipeline run)' : ''}${age > 30 ? ' · old run' : ''}`;
   st.classList.toggle('old', age > 30);
 }
@@ -862,19 +991,25 @@ async function show(idx) {
   const steps = windowSteps(cycle, stepH), current = () => requestId === S.requestId && S.cycle === cycle && S.product === product && S.windowH === windowH;
   try {
     const n = cycle.grid.nx * cycle.grid.ny, latestP = loadStepFrame(cycle, stepH);
-    let grid, aux = null;
+    let grid, aux = null, parts = null;
     if (product === 'ptype') {
       const a = (await latestP).arrays.precip_6h_in;
       grid = new Float32Array(n); for (let i = 0; i < n; i++) grid[i] = a[i] / 6;
     } else {
-      const sums = await windowSums(cycle, stepH, PRODUCT_FIELDS[product], steps, requestId);
-      if (!sums[0] || !current()) return;
-      grid = sums[0]; aux = sums[1] || null;
+      if (cycle.comps) {
+        const r = await comboSums(cycle, stepH, PRODUCT_FIELDS[product], requestId);
+        if (!r || !current()) return;
+        grid = r.merged[0]; aux = S.model === 'diff' ? null : r.merged[1] || null; parts = r.parts;
+      } else {
+        const sums = await windowSums(cycle, stepH, PRODUCT_FIELDS[product], steps, requestId);
+        if (!sums[0] || !current()) return;
+        grid = sums[0]; aux = sums[1] || null;
+      }
     }
     const frame = await latestP;
     if (!current()) return;
-    let max = 0; for (const v of grid) if (v > max) max = v;
-    Object.assign(S, { frame, grid, aux, max, steps, shownProduct: product, loading: false });
+    let max = 0, min = 0; for (const v of grid) { if (v > max) max = v; if (v < min) min = v; }
+    Object.assign(S, { frame, grid, aux, max, min, parts, steps, shownProduct: product, loading: false });
     banner('');
     $('#timeLabel').textContent = timeText(frame.header.valid_time_utc, stepH);
     redraw(); if (S.point) showPoint(); if (!$('#about').hidden) about();
@@ -944,7 +1079,7 @@ $('#layers').addEventListener('toggle', () => {          // keep the drop-down o
 // ---------------------------------------------------------------- PNG: the map as drawn (base map, colors, lines, names) plus a title and legend strip
 function exportPng() {
   if (!S.frame) return;
-  const size = map.getSize(), headH = 50, footH = S.product === 'ptype' ? 168 : 72, W = Math.max(900, size.x), sc = W / size.x, mapH = Math.round(size.y * sc);
+  const size = map.getSize(), headH = 50, footH = S.product === 'ptype' ? 168 : isDiff() ? 86 : 72, W = Math.max(900, size.x), sc = W / size.x, mapH = Math.round(size.y * sc);
   const out = document.createElement('canvas'); out.width = W; out.height = headH + mapH + footH;
   const ctx = out.getContext('2d'), dark = S.theme === 'dark', ink = dark ? '#e6eaee' : '#1a2230', muted = dark ? '#9aa6b4' : '#5b6676', o = map.getContainer().getBoundingClientRect();
   ctx.fillStyle = dark ? '#151b23' : '#fff'; ctx.fillRect(0, 0, W, out.height);
@@ -969,7 +1104,8 @@ function exportPng() {
     ctx.font = `500 9.5px ${FONT}`; ctx.fillStyle = muted; ctx.textAlign = 'center';
     labels.forEach((t, k) => ctx.fillText(t, x + (k + 0.5) * w, y + 21)); ctx.textAlign = 'left';
   };
-  if (S.product === 'ptype') TYPE_ORDER.forEach((c, k) => strip(fy + 10 + k * 27, TYPE_NAME[c], RATE_TICKS, RATE_COLORS[c]));
+  if (isDiff()) { const st = DIFF_STEPS[S.product], lab = (v) => String(v).replace(/^0\./, '.'); strip(fy + 6, 'AIGFS higher', st.map((v) => '+' + lab(v)), DIFF_POS); strip(fy + 33, 'AIFS higher', st.map((v) => '−' + lab(v)), DIFF_NEG); }
+  else if (S.product === 'ptype') TYPE_ORDER.forEach((c, k) => strip(fy + 10 + k * 27, TYPE_NAME[c], RATE_TICKS, RATE_COLORS[c]));
   else if (S.product === 'snow') strip(fy + 12, '', SNOW_BINS.map((v, k) => (k === SNOW_BINS.length - 1 ? '36+' : String(v))), SNOW_COLORS);
   else strip(fy + 12, '', QPF_BINS.map((v, k) => (k === QPF_BINS.length - 1 ? '30+' : String(v))), QPF_COLORS);
   ctx.font = `500 10.5px ${FONT}`; ctx.fillStyle = muted;
@@ -1012,16 +1148,41 @@ async function init() {
   } catch (err) { $('#status').textContent = 'No data'; banner(`Could not load the ${MODELS[S.model].name} forecast (${err.message}).`); }
 }
 // Each model has its own folder (AIFS: data/, AIGFS: aigfs/data/) with the same schema-8 manifest and frames.
-async function loadModel(hour, validMs) {
-  const m = MODELS[S.model];
-  play(false); S.frame = null; S.grid = null; S.contourCache.clear(); redraw();
-  const r = await fetch(m.base + 'data/manifest.json', { cache: 'no-store' });
-  if (!r.ok) throw Error(`HTTP ${r.status}`);
+async function fetchCycle(key) {
+  const m = MODELS[key], r = await fetch(m.base + 'data/manifest.json', { cache: 'no-store' });
+  if (!r.ok) throw Error(`${m.name}: HTTP ${r.status}`);
   const manifest = await r.json();
-  if (!manifest.cycles || !manifest.cycles.length) { $('#status').textContent = `${m.name}: no forecast yet`; banner(`No ${m.name} cycle published yet.`); return; }
+  if (!manifest.cycles || !manifest.cycles.length) return { manifest, cycle: null };
   const c = manifest.cycles[0];
   // file paths are relative to the model's folder; prefixing keeps every cache key model-specific
-  S.cycle = Object.assign({}, c, { files: Object.fromEntries(Object.entries(c.files).map(([k, v]) => [k, m.base + v])), revision: m.base + (c.revision || c.id) });
+  return { manifest, cycle: Object.assign({}, c, { files: Object.fromEntries(Object.entries(c.files).map(([k, v]) => [k, m.base + v])), revision: m.base + (c.revision || c.id) }) };
+}
+function comboCycle(A, G) {
+  const g = A.grid, h = G.grid;
+  if (g.nx !== h.nx || g.ny !== h.ny || g.lon_min !== h.lon_min || g.lat_max !== h.lat_max) throw Error('the two models are on different grids');
+  const ta = Date.parse(A.init_time_utc), tg = Date.parse(G.init_time_utc), late = tg >= ta ? G : A, early = late === G ? A : G;
+  const off = Math.round(Math.abs(tg - ta) / 3.6e6);
+  const steps = late.steps.filter((s) => early.steps.includes(s + off));
+  if (!steps.length) throw Error('the AIFS and AIGFS runs do not overlap');
+  const day = (c) => new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(c.init_time_utc));
+  return { id: `combo_${A.id}_${G.id}`, revision: `combo:${A.revision}:${G.revision}`, init_time_utc: late.init_time_utc, cycle: late.cycle, steps, grid: late.grid,
+    schema_version: Math.min(A.schema_version || 0, G.schema_version || 0), algorithm_version: late.algorithm_version, files: {},
+    comps: [{ cycle: A, off: A === late ? 0 : off }, { cycle: G, off: G === late ? 0 : off }],
+    label: `AIFS ${A.cycle} ${day(A)} + AIGFS ${G.cycle} ${day(G)}`, startLabel: `${late.cycle} ${day(late)}` };
+}
+async function loadModel(hour, validMs) {
+  const m = MODELS[S.model];
+  play(false); S.frame = null; S.grid = null; S.parts = null; S.contourCache.clear(); redraw();
+  let cycle, manifest;
+  if (m.combo) {
+    const [a, g] = await Promise.all([fetchCycle('aifs'), fetchCycle('aigfs')]);
+    if (!a.cycle || !g.cycle) { $('#status').textContent = `${m.name}: needs both models`; banner(`The ${m.name} needs both an AIFS and an AIGFS run; ${!a.cycle ? 'AIFS' : 'AIGFS'} has none yet.`); return; }
+    cycle = comboCycle(a.cycle, g.cycle); manifest = a.manifest;
+  } else {
+    ({ manifest, cycle } = await fetchCycle(S.model));
+    if (!cycle) { $('#status').textContent = `${m.name}: no forecast yet`; banner(`No ${m.name} cycle published yet.`); return; }
+  }
+  S.cycle = cycle;
   S.manifest = manifest;
   $('#rngTime').max = String(S.cycle.steps.length - 1);
   statusText(); banner('');
