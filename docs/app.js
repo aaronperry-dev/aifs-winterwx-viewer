@@ -266,7 +266,7 @@ function findHighLowCenters(field, g) {
   const rLocal = 5;    // +/- 1.25 deg strict local extremum
   const rRing = 10;    // +/- 2.50 deg prominence check
   const minProm = 1.2; // hPa prominence threshold
-  const margin = 4;    // avoid edge artifacts
+  const margin = rLocal; // neighbourhood stays inside the grid (no row wrap-around at the east/west edges)
   const minSep = 14;   // ~3.5 deg non-max suppression
 
   const highs = [];
@@ -332,7 +332,23 @@ function findHighLowCenters(field, g) {
     return kept;
   };
 
-  return suppress(highs).concat(suppress(lows));
+  const kept = suppress(highs).concat(suppress(lows));
+  // The deepest low and strongest high in the domain always get a symbol when they are true closed centers
+  // (an interior local extreme, not a value pressed against the domain edge), even if their prominence is weak.
+  for (const type of ['L', 'H']) {
+    let bi = -1;
+    for (let i = 0; i < field.length; i++) {
+      const v = field[i]; if (!Number.isFinite(v)) continue;
+      if (bi < 0 || (type === 'L' ? v < field[bi] : v > field[bi])) bi = i;
+    }
+    if (bi < 0) continue;
+    const x = bi % nx, y = Math.floor(bi / nx);
+    if (x < 2 || y < 2 || x > nx - 3 || y > ny - 3) continue;
+    const c = { type, val: field[bi], prom: Infinity, x, y, lon: g.lon_min + x * g.dx, lat: g.lat_max - y * g.dy, global: true };
+    const near = kept.findIndex((k) => k.type === type && Math.hypot(k.x - x, k.y - y) < minSep);
+    if (near >= 0) kept[near] = c; else kept.push(c);          // the symbol sits on the true minimum / maximum
+  }
+  return kept;
 }
 
 const FRAME_CACHE_LIMIT = 24;
@@ -603,11 +619,14 @@ function drawTags() {
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   // 1. H and L (WPC style: big letter, central pressure under it)
   if (S.over.has('hl') && has('msl_mb')) {
+    const hlBoxes = [], hit = (a, b) => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
     for (const c of [...S.hl].sort((a, b) => b.prom - a.prom)) {
       const [x, y] = project(c.lon, c.lat), color = c.type === 'H' ? BLUE : RED, text = `${Math.round(c.val)} mb`;
+      if (x < 0 || y < 0 || x > W || y > H) continue;
       ctx.font = `600 11px ${FONT}`;
-      const w = Math.max(26, ctx.measureText(text).width + 8);
-      if (!layout.claim({ l: x - w / 2, r: x + w / 2, t: y - 16, b: y + 22 }, 2)) continue;
+      const w = Math.max(26, ctx.measureText(text).width + 8), box = { l: x - w / 2, r: x + w / 2, t: y - 16, b: y + 22 };
+      if (hlBoxes.some((b) => hit(b, box)) || blocked.slice((BM.labelBoxes || []).length).some((b) => hit(b, box))) continue;
+      hlBoxes.push(box); layout.boxes.push(box);          // line labels and station values keep clear of it
       ctx.lineWidth = 4; ctx.strokeStyle = dark ? 'rgba(8,12,16,0.9)' : 'rgba(255,255,255,0.92)'; ctx.fillStyle = color;
       ctx.font = `800 24px ${FONT}`; ctx.strokeText(c.type, x, y - 3); ctx.fillText(c.type, x, y - 3);
       ctx.font = `700 11px ${FONT}`; ctx.lineWidth = 3; ctx.strokeText(text, x, y + 15); ctx.fillText(text, x, y + 15);
