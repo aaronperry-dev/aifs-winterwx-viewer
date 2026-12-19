@@ -456,7 +456,31 @@ function colorAt(i, v) {          // [r,g,b] or null for cell i with mapped valu
 const RGB_RATE = Object.fromEntries(Object.entries(RATE_COLORS).map(([k, v]) => [k, v.map(rgb)]));
 const RGB_SNOW = SNOW_COLORS.map(rgb), RGB_QPF = QPF_COLORS.map(rgb);
 
-let cellCanvas = null, cellKey = null, offCanvas = null;
+let cellCanvas = null, cellKey = null, offCanvas = null, codeCache = null;
+function typeCodes() {          // per cell: 0 dry, 1-4 type, 5 mix
+  if (codeCache && codeCache.frame === S.frame) return codeCache.codes;
+  const a = S.frame.arrays, codes = new Uint8Array(a.ptype.length);
+  for (let i = 0; i < codes.length; i++) codes[i] = a.ptype[i] && a.ptype_mix && a.ptype_mix[i] === 1 ? 5 : a.ptype[i];
+  codeCache = { frame: S.frame, codes };
+  return codes;
+}
+// Smooth precipitation type. Bilinear weights of the four surrounding cells: the field is drawn where the wet cells carry at
+// least half the weight (a smooth edge midway between wet and dry cells, the same area as the grid cells), the type is the one
+// with the most weight, and the rate is the weighted mean of the wet cells (so edges don't fade).
+const PT_W = new Float32Array(6);
+function ptypeColor(codes, rate, i00, i01, i10, i11, tx, ty) {
+  PT_W.fill(0);
+  const w00 = (1 - tx) * (1 - ty), w01 = tx * (1 - ty), w10 = (1 - tx) * ty, w11 = tx * ty;
+  let wet = 0, sum = 0, c;
+  if ((c = codes[i00])) { PT_W[c] += w00; wet += w00; sum += rate[i00] * w00; }
+  if ((c = codes[i01])) { PT_W[c] += w01; wet += w01; sum += rate[i01] * w01; }
+  if ((c = codes[i10])) { PT_W[c] += w10; wet += w10; sum += rate[i10] * w10; }
+  if ((c = codes[i11])) { PT_W[c] += w11; wet += w11; sum += rate[i11] * w11; }
+  if (wet < 0.5) return null;
+  const v = sum / wet; if (v < RATE_BINS[0]) return null;
+  let best = 1; for (let c = 2; c <= 5; c++) if (PT_W[c] > PT_W[best]) best = c;
+  return RGB_RATE[best][Math.max(0, binOf(RATE_BINS, v))];
+}
 function drawWx() {
   const { ctx, W, H } = fit(wxCanvas);
   wxCanvas.style.opacity = String(S.opacity);
@@ -466,7 +490,7 @@ function drawWx() {
   const ox = org.x + tl.x, oy = org.y + tl.y;
   const X = (lon) => (lon + 180) / 360 * worldSize - ox;
   const Y = (lat) => (0.5 - Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) / (2 * Math.PI)) * worldSize - oy;
-  if (S.product === 'ptype' || S.cells) {
+  if (S.cells) {
     // one image pixel per grid cell, stretched row by row onto Mercator (types are categories: never blended)
     const key = [grid, S.frame, S.product].join();
     if (cellKey !== key || !cellCanvas) {
@@ -485,7 +509,8 @@ function drawWx() {
     }
     return;
   }
-  // totals: bilinear between cell centers, then binned
+  // bilinear between cell centers, then binned (precip type: see ptypeColor)
+  const codes = S.product === 'ptype' ? typeCodes() : null;
   const step = z >= 6 ? 1 : 2, rw = Math.ceil(W / step), rh = Math.ceil(H / step);
   offCanvas = offCanvas || document.createElement('canvas');
   if (offCanvas.width !== rw || offCanvas.height !== rh) { offCanvas.width = rw; offCanvas.height = rh; }
@@ -504,8 +529,10 @@ function drawWx() {
     for (let px = 0; px < rw; px++) {
       const c = cols[px]; if (!c) continue;
       const [x0, x1, tx] = c;
-      const v = (grid[y0 * g.nx + x0] * (1 - tx) + grid[y0 * g.nx + x1] * tx) * (1 - ty) + (grid[y1 * g.nx + x0] * (1 - tx) + grid[y1 * g.nx + x1] * tx) * ty;
-      const col = colorAt(-1, v); if (!col) continue;
+      let col;
+      if (codes) col = ptypeColor(codes, grid, y0 * g.nx + x0, y0 * g.nx + x1, y1 * g.nx + x0, y1 * g.nx + x1, tx, ty);
+      else col = colorAt(-1, (grid[y0 * g.nx + x0] * (1 - tx) + grid[y0 * g.nx + x1] * tx) * (1 - ty) + (grid[y1 * g.nx + x0] * (1 - tx) + grid[y1 * g.nx + x1] * tx) * ty);
+      if (!col) continue;
       const o = (py * rw + px) * 4; d[o] = col[0]; d[o + 1] = col[1]; d[o + 2] = col[2]; d[o + 3] = 255;
     }
   }
@@ -584,16 +611,17 @@ function drawTags() {
       placed.push(c.type);
     }
   }
-  // 2. line tags: small white tags on the lines, wet-bulbs first
-  const done = [];
-  ctx.font = `700 11px ${FONT}`;
+  // 2. line labels, wet-bulbs first: the line is broken under the label (cut out of the line canvas) and the text is drawn in
+  // the line's color with a thin halo, so it reads over any color without a box
+  const done = [], iso = isoCanvas.getContext('2d');
+  ctx.font = `700 11.5px ${FONT}`;
   for (const t of (S.iso.tags || []).sort((a, b) => b.prio - a.prio || b.len - a.len)) {
     for (const [x, y] of t.anchors) {
       if (done.some((d) => d.text === t.text && Math.hypot(d.x - x, d.y - y) < 170)) continue;
-      const w = ctx.measureText(t.text).width + 10, box = { l: x - w / 2, r: x + w / 2, t: y - 8, b: y + 8 };
+      const w = ctx.measureText(t.text).width + 6, box = { l: x - w / 2, r: x + w / 2, t: y - 7, b: y + 7 };
       if (!layout.claim(box, 2)) continue;
-      ctx.fillStyle = dark ? '#151b23' : '#fff'; ctx.beginPath(); ctx.roundRect(box.l, box.t, w, 16, 4); ctx.fill();
-      ctx.strokeStyle = t.color; ctx.lineWidth = 1; ctx.stroke();
+      iso.save(); iso.globalCompositeOperation = 'destination-out'; iso.fillRect(box.l, box.t, w, 14); iso.restore();
+      ctx.lineWidth = 3; ctx.strokeStyle = dark ? 'rgba(8,12,16,0.9)' : 'rgba(255,255,255,0.95)'; ctx.strokeText(t.text, x, y + 0.5);
       ctx.fillStyle = dark && t.key === 'mslp' ? '#e6eaee' : t.color; ctx.fillText(t.text, x, y + 0.5);
       done.push({ x, y, text: t.text }); placed.push(t.text); break;
     }
@@ -641,7 +669,8 @@ function redraw() {          // everything over the base map
   requestAnimationFrame(() => { drawQueued = false; drawWx(); recomputeHL(); drawIso(); drawTags(); legend(); });
 }
 map.on('moveend resize', redraw);
-BM.onDraw = () => drawTags();          // the place names moved: put tags and values around them again
+function drawLines() { recomputeHL(); drawIso(); drawTags(); }
+BM.onDraw = () => drawLines();          // the place names moved: put labels and values around them again
 
 // ---------------------------------------------------------------- legend
 function wetBulbNote() {
@@ -870,7 +899,7 @@ function setTheme(t) {
 }
 $('#btnTheme').onclick = () => setTheme(S.theme === 'dark' ? 'light' : 'dark');
 $('#btnAbout').onclick = () => { const a = $('#about'); if (a.hidden) { about(); $('#point').hidden = true; } a.hidden = !a.hidden; };
-$('#legend').onclick = () => { $('#legend').classList.toggle('min'); drawTags(); };
+$('#legend').onclick = () => { $('#legend').classList.toggle('min'); drawLines(); };
 if (matchMedia('(max-width: 700px)').matches) $('#legend').classList.add('min');
 document.addEventListener('keydown', (e) => {
   if (['SELECT', 'INPUT'].includes(e.target.tagName)) return;
