@@ -49,15 +49,17 @@ def run_fixture(browser, fixture, modern):
         page.wait_for_function("window.BM && BM.ready()")          # the shared vector basemap loaded
         assert page.locator('#legend').inner_text().startswith('6-Hour Precip Rate')
         if modern:
-            # wet-bulb lines (both levels), pressure in mb and thickness in dam actually drawn and tagged
+            # wet-bulb lines are off by default; pressure (mb) and thickness (dam) lines are on and labeled
             page.wait_for_function("""()=>{const i=document.querySelector('.aifs-iso-canvas'),t=document.querySelector('.aifs-annotation-canvas');
-              return +i.dataset.twSurfacePaths>0&&+i.dataset.twAloftPaths>0&&/\\b(9[6-9]\\d|10[0-4]\\d) mb\\b/.test(t.dataset.labelText)
-                &&t.dataset.labelText.includes(' dam')&&t.dataset.labelText.includes('32°F')&&!/inHg| ft/.test(t.dataset.labelText)}""")
+              return +i.dataset.twSurfacePaths===0&&/\\b(9[6-9]\\d|10[0-4]\\d) mb\\b/.test(t.dataset.labelText)
+                &&t.dataset.labelText.includes(' dam')&&!/inHg| ft/.test(t.dataset.labelText)}""")
             page.locator('#layers summary').click()
+            assert not page.locator('[data-ov="tw"]').is_checked() and not page.locator('[data-ov="warm"]').is_checked()
+            page.locator('[data-ov="tw"]').check()
+            page.locator('[data-ov="warm"]').check()
+            page.wait_for_function("+document.querySelector('.aifs-iso-canvas').dataset.twSurfacePaths>0 && +document.querySelector('.aifs-iso-canvas').dataset.twAloftPaths>0")
             page.locator('[data-ov="tw"]').uncheck()
             page.wait_for_function("+document.querySelector('.aifs-iso-canvas').dataset.twSurfacePaths===0")
-            page.locator('[data-ov="tw"]').check()
-            page.wait_for_function("+document.querySelector('.aifs-iso-canvas').dataset.twSurfacePaths>0")
             page.keyboard.press('Escape')
             pick(page, '#selRegion', 'northeast')
             page.wait_for_timeout(500)
@@ -86,7 +88,10 @@ def run_fixture(browser, fixture, modern):
             assert page.evaluate("document.querySelector('#map').clientHeight > 380"), 'map stays usable on a phone'
         else:
             assert 'Older algorithm' in page.locator('#status').inner_text()
+            page.locator('#layers summary').click()
+            page.locator('[data-ov="tw"]').check()
             page.wait_for_function("document.querySelector('#legend').innerText.includes('no wet-bulb fields')")
+            page.keyboard.press('Escape')
             pick(page, '#selProduct', 'snow')
             pick(page, '#selWindow', 'total')
             page.wait_for_function("document.querySelector('#legend .t').innerText.includes('Run Total') && " + READY)
