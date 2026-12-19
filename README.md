@@ -1,4 +1,4 @@
-# AIFS Winter Weather Viewer
+# AIFS + AIGFS Winter Weather Viewer
 
 GitHub Pages viewer and GitHub Actions pipeline for the latest complete **ECMWF AIFS Single (0.25°)** 00Z or 12Z run, F+006 to F+240 in 6-hour steps.
 
@@ -7,6 +7,17 @@ Live viewer: `https://aaronperry-dev.github.io/aifs-winterwx-viewer/`
 All values are in US units (inches, in/hr, °F, feet) except pressure, which is in mb, and thickness, in dam.
 
 The page uses the same map and layout as the Live Radar + Precipitation Type and RRFS+HRRR Winter Weather Blender pages: the self-drawn Natural Earth vector basemap (`basemap.js` / `basemap.json`, no tiles) with state, county and coast lines and place names drawn above the forecast colors, a compact header with drop-downs and a Layers menu, a floating legend (click to minimize), the value next to the cursor, a miles scale bar, dark theme, and the credit line *Data compiled and map created by Aaron Perry (aaronperry-dev.github.io)* on the map and in every PNG.
+
+## Models
+
+| Model | Source | Native fields used | Derived here |
+|---|---|---|---|
+| **ECMWF AIFS Single** (default) | ECMWF open data (AWS/GCS mirrors) | 2-m T/Td, surface pressure, orography, MSLP, tp, sf, T/Z/q/ω on pressure levels | — |
+| **NOAA AIGFS** (operational AI GFS) | NOMADS `aigfs/prod` (`sfc` and `pres` files) | 2-m T, PRMSL, APCP (6-h interval), TMP/HGT/SPFH/VVEL on pressure levels | terrain (static ECMWF 0.25° orography, `scripts/terrain_0p25.bin`, same grid), surface pressure (hypsometric from MSLP), 2-m dewpoint (from q at the surface), snowfall |
+
+Pick the model in the header; the page keeps the same hour, product and view. Both use the same 00Z/12Z cycles, F006–F240, the same physics and the same schema-8 frames: AIFS in `docs/data/`, AIGFS in `docs/aigfs/data/`. One workflow run fetches each model's newest cycle (`--model aifs|aigfs`), validates both and keeps each in its own artifact (`forecast-state`, `forecast-state-aigfs`).
+
+AIGFS differences: with no native snowfall, snow water equivalent = total precipitation × the Bourgouin snow share (snow score ÷ all scores, averaged over the interval). With no native phase, a column with no melting layer (ME < 0.5 J/kg) over a sub-freezing surface is treated as ice-initiated, so ice-free-cloud freezing drizzle is not diagnosed (in the 19 Dec 12Z run this removed 2,742 all-subfreezing "freezing rain" cells; every remaining one has a warm layer).
 
 ## Products
 
