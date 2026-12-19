@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate clearly labeled schema-v7 synthetic demo forecasts in a separate directory.
+"""Generate clearly labeled schema-8 synthetic demo forecasts in a separate directory.
 
 Copies the static viewer and local assets, never overwriting operational docs.
 Synthetic scores and contours are for UI testing only, not meteorology.
@@ -86,24 +86,27 @@ def generate_cycle(run_dt: dt.datetime, phase_shift: float) -> dict:
         ptype[wet & is_frzr] = 4
 
         slr = np.interp(t2m_c, [-18, -12, -6, -1, 2], [20, 16, 12, 9, 6])
-        swe_mm = np.where(ptype == 2, tp_6h_mm, np.where(ptype == 3, tp_6h_mm * 0.25, 0.0))
+        swe_mm = np.where(ptype == 2, tp_6h_mm, 0.0)
         snow_6h_in = swe_mm * slr * MM_TO_IN
         precip_6h_in = tp_6h_mm * MM_TO_IN
 
         valid_dt = run_dt + dt.timedelta(hours=step_h)
         mix = (wet & (np.abs(t2m_c) < 1.6)).astype(np.uint8)
         tw = t2m_c-0.8
+        f = lambda a: np.round(np.asarray(a) * 9 / 5 + 32, 1).astype("<f4")
         payload = {
             "precip_6h_in": precip_6h_in.astype("<f4"),
+            "swe_6h_in": (swe_mm * MM_TO_IN).astype("<f4"),
             "snow_6h_in": snow_6h_in.astype("<f4"),
-            "t2m_c": np.round(t2m_c, 1).astype("<f4"),
-            "msl_hpa": np.round(msl_hpa, 1).astype("<f4"),
+            "slr": np.round(slr, 1).astype("<f4"),
+            "t2m_f": f(t2m_c),
+            "tw2m_f": f(tw),
+            "tw_aloft_max_f": f(warm_nose_c-1.5),
+            "wbz_ft_agl": np.where(tw > 0, tw*500, 0).astype("<f4"),
+            "thickness_dam": (540+t2m_c*1.8).astype("<f4"),
+            "msl_mb": np.round(msl_hpa, 1).astype("<f4"),
             "ptype": ptype,
             "ptype_mix": mix,
-            "tw2m_c": tw.astype("<f4"),
-            "tw_aloft_max_c": (warm_nose_c-1.5).astype("<f4"),
-            "tw_zero_agl_m": np.where(tw>0,tw*150,np.nan).astype("<f4"),
-            "thickness_dam": (540+t2m_c*1.8).astype("<f4"),
         }
         for k,code in (("rain",1),("snow",2),("sleet",3),("frzr",4)):
             payload[f"ptype_{k}_prob"]=np.where(ptype==code,100,np.where(mix,40,0)).astype(np.uint8)
@@ -127,18 +130,6 @@ def generate_cycle(run_dt: dt.datetime, phase_shift: float) -> dict:
                 "2": "snow",
                 "3": "sleet",
                 "4": "freezing_rain",
-            },
-            "fields": {
-                k: {
-                    "file": f"{k}.bin",
-                    "dtype": "uint8" if v.dtype == np.uint8 else "float32le",
-                    "units": (
-                        "code" if k == "ptype"
-                        else ("degC" if k == "t2m_c"
-                              else ("hPa" if k == "msl_hpa" else "in"))
-                    ),
-                }
-                for k, v in payload.items()
             },
         }
         zname = f"f{step_h:03d}.bin.zip"

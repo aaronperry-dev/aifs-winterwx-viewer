@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Catch incomplete v7 uploads before installing dependencies or ingesting data.
+"""Catch incomplete schema-8 uploads before installing dependencies or ingesting data.
 
 Checks source and test assets only; operational docs/data is not required.
 Run from any directory, using the path to this script.
@@ -13,15 +13,10 @@ REQUIRED = (
     '.gitignore', 'requirements.txt', 'README.md',
     'scripts/verify_source.py', 'scripts/winter_physics.py',
     'scripts/fetch_aifs_pipeline_2.py', 'scripts/validate_data.py',
-    'scripts/generate_demo_data.py',
-    'docs/.nojekyll', 'docs/index.html', 'docs/js/frame-codec.js',
-    'docs/js/frame-worker.js', 'docs/js/map-annotations.js', 'docs/vendor/leaflet.css',
-    'docs/vendor/leaflet.js', 'docs/vendor/fflate.js', 'docs/vendor/topojson-client.js',
-    *('docs/vendor/images/' + name for name in (
-        'marker-icon.png', 'marker-icon-2x.png', 'marker-shadow.png',
-        'layers.png', 'layers-2x.png')),
-    *('docs/boundaries/' + name + '.json' for name in (
-        'statesUs', 'admin1', 'borders', 'coast', 'counties', 'lakes', 'land')),
+    'scripts/generate_demo_data.py', 'scripts/make_basemap.py',
+    *('docs/' + name for name in (
+        '.nojekyll', 'index.html', 'style.css', 'app.js', 'basemap.js', 'basemap.json', 'frame-codec.js', 'frame-worker.js',
+        'map-annotations.js', 'leaflet.js', 'leaflet.css', 'fflate.js', 'THIRD_PARTY_NOTICES.md')),
     'tests/test_physics.py', 'tests/test_latest_cycle.py', 'tests/viewer.test.cjs', 'tests/browser_smoke.py',
 )
 
@@ -36,8 +31,11 @@ def check_source():
             errors.append(f'Empty file: {name}')
     # A legacy file with the right filename is not a complete upgrade.
     markers = {
-        'docs/index.html': ('6-Hour Precip Rate & Ending Type', 'js/frame-codec.js', 'js/map-annotations.js', 'map-info-dock', 'vendor/leaflet.js'),
-        'scripts/fetch_aifs_pipeline_2.py': ('from winter_physics import', 'SCHEMA_VERSION = 7', 'def update_latest('),
+        'docs/index.html': ('6-Hour Precip Rate &amp; Ending Type', 'basemap.js', 'frame-codec.js', 'map-annotations.js', 'app.js', 'style.css'),
+        'docs/frame-codec.js': ('const CURRENT = 8',),
+        'docs/app.js': ('BM.init(map)', 'ISOBAR_MB = 4'),
+        'scripts/fetch_aifs_pipeline_2.py': ('from winter_physics import', 'SCHEMA_VERSION = 8', 'def interval_products('),
+        'scripts/winter_physics.py': ('def melt_efficiency(', 'liquid_share'),
         '.github/workflows/update_aifs_2.yml': ('--latest-only', 'Fetch only the newest uncached AIFS cycle'),
     }
     for name, tokens in markers.items():
@@ -45,7 +43,7 @@ def check_source():
         if p.is_file():
             content = p.read_text(encoding='utf-8')
             if any(token not in content for token in tokens):
-                errors.append(f'Outdated or incompatible file: {name} (expected v7.3 source)')
+                errors.append(f'Outdated or incompatible file: {name} (expected schema-8 source)')
     for fixture, count in [('tests/fixtures', 1), ('tests/fixtures/legacy', 2)]:
         path = ROOT / fixture / 'data/manifest.json'
         try:
@@ -67,7 +65,7 @@ if __name__ == '__main__':
     if errors:
         for error in errors:
             print(f'::error::{error}')
-        print('Incomplete v7.3 checkout. Extract the complete v7.3 source ZIP into the repository root, '
+        print('Incomplete schema-8 checkout. Upload every file from the update ZIP into the repository root, '
               'preserve directories and hidden files, then commit and push all source files together.')
         raise SystemExit(1)
-    print('Source preflight passed: v7 viewer, pipeline, local assets and all test fixtures present.')
+    print('Source preflight passed: schema-8 viewer, pipeline, local assets and all test fixtures present.')

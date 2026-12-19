@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""Fetch ECMWF AIFS Single and publish terrain-aware six-hour grids.
-No forecast regeneration is implied by a viewer-only deployment.
+"""Fetch ECMWF AIFS Single and publish terrain-aware six-hour winter grids.
+
+Polite sequential HTTP range reads (one mirror per step, coalesced messages),
+modified-Bourgouin precipitation type, native-snowfall x DGZ-SLR snowfall,
+and synoptic overlays. Published fields are in display units (in, deg F, ft,
+mb, dam) so the viewer never converts units. Only the newest complete 00Z/12Z
+cycle is kept; a viewer-only deployment never regenerates a forecast.
 """
 from __future__ import annotations
 import argparse
@@ -22,19 +27,42 @@ try:
     from requests.adapters import HTTPAdapter
 except ImportError:
     requests = None
-from winter_physics import G, WET_MM, profile_diagnostics, bourgouin_probabilities, classify, snow_fraction, slr
+from winter_physics import (G, WET_MM, M_TO_FT, MM_TO_IN, c_to_f, profile_diagnostics,
+                           bourgouin_probabilities, classify, snow_fraction, slr, melt_efficiency)
 
 DOMAIN = {"lon_min": -127., "lon_max": -64., "lat_min": 23., "lat_max": 53.}
 STEPS = list(range(6, 246, 6))
 LEVELS = (1000,925,850,700,600,500,400,300,250,200)
 OMEGA_LEVELS = (925,850,700,600,500,400)
-SCHEMA_VERSION = 7
-# Record exact generation-source provenance in new outputs. An infrastructure
-# edit does NOT invalidate already complete and readable forecast cycles.
-ALGORITHM_VERSION = "birk2021-terrain-1+" + hashlib.sha256(
+SCHEMA_VERSION = 8
+# Exact generation-source provenance. A cached cycle is reused only when it was
+# built with the current SCHEMA_VERSION (physics/field changes bump it); an
+# infrastructure-only edit that changes this hash does not force a re-ingest.
+ALGORITHM_VERSION = "birk2021-terrain-2+" + hashlib.sha256(
     Path(__file__).read_bytes() + Path(__file__).with_name("winter_physics.py").read_bytes()
 ).hexdigest()[:12]
-MM_TO_IN = 1/25.4
+# Field name -> (units, dtype, NaN allowed). Single source of truth for the
+# writer, validator and README. Everything is in display (US) units.
+FIELDS = {
+    "precip_6h_in": ("in", "float32le", False),
+    "swe_6h_in": ("in", "float32le", False),
+    "snow_6h_in": ("in", "float32le", False),
+    "slr": ("ratio", "float32le", False),
+    "t2m_f": ("degF", "float32le", False),
+    "tw2m_f": ("degF", "float32le", False),
+    "tw_aloft_max_f": ("degF", "float32le", True),
+    "wbz_ft_agl": ("ft", "float32le", True),
+    "thickness_dam": ("dam", "float32le", False),
+    "msl_mb": ("mb", "float32le", False),
+    "ptype": ("code", "uint8", False),
+    "ptype_mix": ("flag", "uint8", False),
+    "ptype_rain_prob": ("percent", "uint8", False),
+    "ptype_snow_prob": ("percent", "uint8", False),
+    "ptype_sleet_prob": ("percent", "uint8", False),
+    "ptype_frzr_prob": ("percent", "uint8", False),
+}
+OPTIONAL_FIELDS = {"msl_mb"}
+PTYPE_METHOD = "birk2021_terrain_sfphase"
 MIRRORS = [
     ("ecmwf", "https://data.ecmwf.int/forecasts"),
     ("aws", "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"),
@@ -237,7 +265,7 @@ def fetch_byte_range(
 
 
 
-def coalesce_records(selected, max_gap=262144, max_range=8*1024*1024):
+def coalesce_records(selected, max_gap=640*1024, max_range=12*1024*1024):
     """Yield (offset,length, [(spec,record),...]); no multipart requests."""
     groups=[]
     for sp, rec in sorted(selected,key=lambda pair:int(pair[1]["_offset"])):
@@ -394,22 +422,64 @@ def diagnose(fields):
     z={p:convert(fields[f"z{p}"],"geopotential") for p in LEVELS}
     q={p:convert(fields[f"q{p}"],"humidity") for p in LEVELS}
     w={p:convert(fields[f"w{p}"],"omega") for p in OMEGA_LEVELS if f"w{p}" in fields}
-    me,re,eme,ice,tw,peak,zero=profile_diagnostics(t2,td,zs,sp,t,z,q)
-    probs=bourgouin_probabilities(me,re,eme,ice,tw)
+    me,re,eme,ice,tw,peak,wbz=profile_diagnostics(t2,td,zs,sp,t,z,q)
     ratio,method=slr(t2,tw,sp,t,q,w)
-    return {"t2m":t2,"tw":tw,"peak":peak,"zero":zero,"thickness":(z[500]-z[1000])/10,
-            "probs":probs,"slr":ratio,"method":method,"has_omega":len(w)>=3}
+    out={"me":me,"re":re,"eme":eme,"ice":ice,"t2m":t2,"tw":tw,"peak":peak,"wbz":wbz,
+         "thickness":(z[500]-z[1000])/10,"slr":ratio,"method":method,"has_omega":len(w)>=3}
+    if "msl" in fields: out["msl"]=convert(fields["msl"],"pressure")
+    return out
+
+
+def endpoint_probs(d,liquid_share=None):
+    return bourgouin_probabilities(d["me"],d["re"],d["eme"],d["ice"],d["tw"],
+                                   liquid_share=liquid_share,return_raw=True)
+
+
+def interval_products(prev,d,prev_probs,tp,sf):
+    """All published arrays for one 6-hour interval ending at d.
+
+    tp, sf: interval liquid equivalent (mm); sf None if not published.
+    Returns (arrays, method, probs-at-end).
+    """
+    native=sf is not None
+    share=None
+    if native:
+        # Native AIFS snow share of the interval; dry cells leave the
+        # supercooled-liquid branch unweighted.
+        frac=np.divide(sf,tp,out=np.full_like(tp,np.nan),where=tp>=WET_MM)
+        share=1-np.clip(frac,0,1)
+    probs,raw=endpoint_probs(d,share)
+    ambiguous=(np.maximum(prev["me"],d["me"])>2)|(np.maximum(prev["tw"],d["tw"])>-1)
+    ptype,mix=classify(probs,tp,prev_probs,sf,raw=raw,profile_ambiguous=ambiguous)
+    ratio=(prev["slr"]+d["slr"])/2.
+    eff=(melt_efficiency(prev["tw"])+melt_efficiency(d["tw"]))/2.
+    effective=ratio*eff
+    swe=sf if native else tp*(snow_fraction(prev_probs)+snow_fraction(probs))/2.
+    snow=swe*effective
+    modes={prev["method"],d["method"]}
+    method=("aifs_sf_" if native else "thermal_ptype_")+("_".join(sorted(modes)) if len(modes)>1 else d["method"])
+    f32=lambda a:np.asarray(a,dtype="<f4")
+    r1=lambda a:np.round(f32(a),1)
+    arrays={"precip_6h_in":f32(tp*MM_TO_IN),"swe_6h_in":f32(swe*MM_TO_IN),"snow_6h_in":f32(snow*MM_TO_IN),
+            "slr":r1(effective),"t2m_f":r1(c_to_f(d["t2m"])),"tw2m_f":r1(c_to_f(d["tw"])),
+            "tw_aloft_max_f":r1(c_to_f(d["peak"])),
+            "wbz_ft_agl":f32(np.round(d["wbz"]*M_TO_FT/10)*10),
+            "thickness_dam":r1(d["thickness"]),"ptype":ptype,"ptype_mix":mix}
+    for name,a in zip(("rain","snow","sleet","frzr"),probs):
+        arrays[f"ptype_{name}_prob"]=np.rint(a).astype(np.uint8)
+    if "msl" in d: arrays["msl_mb"]=r1(d["msl"])
+    return arrays,method,probs
 
 
 def write_step(path,header,arrays):
     header["fields"]={}
     for k,v in arrays.items():
         v=np.asarray(v)
-        if v.dtype!=np.uint8 and v.dtype!=np.float32: raise ValueError(f"Bad dtype {k}")
-        units="percent" if k.endswith("_prob") else ("flag" if k=="ptype_mix" else "code" if k=="ptype" else
-               "dam" if k=="thickness_dam" else "hPa" if k=="msl_hpa" else "m" if k=="tw_zero_agl_m" else
-               "degC" if k.endswith("_c") else "in")
-        header["fields"][k]={"file":f"{k}.bin","dtype":"uint8" if v.dtype==np.uint8 else "float32le","units":units}
+        if k not in FIELDS: raise ValueError(f"Undeclared field {k}")
+        units,dtype,_=FIELDS[k]
+        if (v.dtype==np.uint8)!=(dtype=="uint8") or v.dtype not in (np.uint8,np.float32):
+            raise ValueError(f"Bad dtype {k}")
+        header["fields"][k]={"file":f"{k}.bin","dtype":dtype,"units":units}
     with zipfile.ZipFile(path,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=5) as out:
         out.writestr("header.json",json.dumps(header,separators=(",",":")))
         for k,v in arrays.items():
@@ -440,14 +510,15 @@ def cycle_init(entry):
 
 
 def valid_cached_cycle(entry,docs):
-    """Reuse complete supported forecasts even if their algorithm hash differs.
+    """Reuse a complete forecast built with the current schema.
 
-    v4/v5 legacy state remains usable by the viewer; newly ingested cycles use
-    the current schema and physics. A corrupt/incomplete cache is not a hit.
+    Older schemas (different physics or fields) are not reused, so the latest
+    available cycle is re-ingested once; until that succeeds the viewer still
+    renders the older published cycle. A corrupt/incomplete cache is not a hit.
     """
     try:
         cycle_init(entry)
-        if (entry.get("schema_version") not in (4,5,6,7)
+        if (entry.get("schema_version")!=SCHEMA_VERSION
                 or entry.get("steps")!=STEPS or entry.get("source_channel")=="synthetic-demo"):
             return False
         from validate_data import validate_cycle
@@ -468,6 +539,24 @@ def latest_valid_cycle(manifest,docs):
     for _,entry in sorted(candidates,key=lambda item:item[0],reverse=True):
         if valid_cached_cycle(entry,docs):
             return entry
+    return None
+
+
+def latest_readable_cycle(manifest,docs):
+    """Newest complete cycle of ANY supported schema (display fallback only)."""
+    from validate_data import validate_cycle
+    candidates=[]
+    for entry in manifest["cycles"]:
+        try:
+            candidates.append((cycle_init(entry),entry))
+        except (ValueError,TypeError,AttributeError,KeyError):
+            pass
+    for _,entry in sorted(candidates,key=lambda item:item[0],reverse=True):
+        try:
+            if entry.get("source_channel")!="synthetic-demo" and entry.get("schema_version",0)>=4:
+                validate_cycle(entry,docs); return entry
+        except (OSError,ValueError,KeyError,TypeError,AttributeError,zipfile.BadZipFile):
+            continue
     return None
 
 
@@ -504,11 +593,12 @@ def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
         fields,grid,channel=read_step(client,run_dt,0,channel)
         terrain=fields["zs"]  # AIFS surface geopotential is static and is published at F+000 only.
         previous=diagnose(fields)
+        previous_probs,_=endpoint_probs(previous)
         tp_acc=Accumulation("tp"); sf_acc=Accumulation("sf")
         native_sf=None; files={}; total_bytes=0; methods=set(); channels={channel}
         msls=[]; om=[]
         # Versioned immutable forecast paths prevent stale same-cycle CDN/browser caches.
-        rev=cid+"-v7-"+dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        rev=cid+f"-v{SCHEMA_VERSION}-"+dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%f")
         for step in steps:
             log.info("%s F+%03d",cid,step)
             fields,grid,channel=read_step(client,run_dt,step,channel,grid)
@@ -520,50 +610,33 @@ def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
                 raise ValueError("Native snowfall missing mid-run; not interpreting later cumulative sf as a 6-hour amount")
             sf=sf_acc.increment(fields["sf"],step) if native_sf else None
             if sf is not None:
-                # GRIB packing may cause small sf>tp discrepancies; substantial
-                # violations are flagged, not silently treated as additional precip.
+                # GRIB packing gives sf up to ~2% above tp; large violations are logged.
                 excess=sf-tp
                 if np.max(excess)>.5: log.warning("F+%d sf exceeds tp by up to %.2f mm; cap to tp",step,np.max(excess))
                 sf=np.minimum(sf,tp)
             d=diagnose(fields)
-            probs=d["probs"]
-            ptype,mix=classify(probs,tp,previous["probs"],sf)
-            ratio=(previous["slr"]+d["slr"])/2.
-            modes={previous["method"],d["method"]}
-            method=("aifs_sf_" if native_sf else "thermal_ptype_")+("_".join(sorted(modes)) if len(modes)>1 else d["method"])
-            fraction=(snow_fraction(previous["probs"])+snow_fraction(probs))/2.
-            snow=(sf if native_sf else tp*fraction)*ratio*MM_TO_IN
-            f32=lambda a:np.asarray(a,dtype="<f4")
-            arrays={"precip_6h_in":f32(tp*MM_TO_IN),"snow_6h_in":f32(snow),
-                    "t2m_c":f32(d["t2m"]),"tw2m_c":f32(d["tw"]),
-                    "tw_aloft_max_c":f32(d["peak"]),"tw_zero_agl_m":f32(d["zero"]),
-                    "thickness_dam":f32(d["thickness"]),"ptype":ptype,"ptype_mix":mix}
-            for name,a in zip(("rain","snow","sleet","frzr"),probs):
-                arrays[f"ptype_{name}_prob"]=np.rint(a).astype(np.uint8)
-            if "msl" in fields: arrays["msl_hpa"]=f32(convert(fields["msl"],"pressure"))
-            # Round only continuous diagnostic display fields; preserve increments
-            # at float32 precision to avoid accumulating per-step rounding bias.
-            for k in ("t2m_c","tw2m_c","tw_aloft_max_c","thickness_dam","msl_hpa"):
-                if k in arrays: arrays[k]=np.round(arrays[k],1)
+            arrays,method,probs=interval_products(previous,d,previous_probs,tp,sf)
             ny,nx=tp.shape
             header={"cycle_id":cid,"schema_version":SCHEMA_VERSION,"algorithm_version":ALGORITHM_VERSION,
                     "init_time_utc":run_dt.isoformat(),"step_h":step,
                     "valid_time_utc":(run_dt+dt.timedelta(hours=step)).isoformat(),"nx":nx,"ny":ny,"lats_desc":True,
-                    "snow_method":method,"ptype_method":"birk2021_terrain_prob",
+                    "snow_method":method,"ptype_method":PTYPE_METHOD,
                     "ptype_codes":{"0":"none","1":"rain","2":"snow","3":"sleet","4":"freezing_rain"},
-                    "ptype_mix_definition":"secondary score >=25%, endpoint phase change, or native interval SWE fraction 15–85%",
+                    "ptype_mix_definition":"secondary score >=25%, confident endpoint phase change, or native snow share 15-85% where the profile is not unambiguously snow",
                     "source_channel":channel}
             name=f"f{step:03d}.bin.zip"
             total_bytes+=write_step(stage/name,header,arrays)
             files[str(step)]=f"data/{rev}/{name}"
-            previous=d; msls.append("msl" in fields); om.append(d["has_omega"]); methods.add(method)
+            previous=d; previous_probs=probs
+            msls.append("msl" in fields); om.append(d["has_omega"]); methods.add(method)
         lon,lat,dx,dy=grid
         entry={"id":cid,"cycle":run_dt.strftime("%H")+"Z","init_time_utc":run_dt.isoformat(),
                "model":"aifs-single","resolution":"0.25deg","source_channel":",".join(sorted(channels)),
                "schema_version":SCHEMA_VERSION,"algorithm_version":ALGORITHM_VERSION,"revision":rev,
                "has_thickness_dam":True,"has_tw_contours":True,"has_msl":all(msls),
                "has_native_sf":bool(native_sf),"has_d2m":True,"has_t925":True,"has_t700":True,
-               "has_q_aloft":True,"has_w_aloft":all(om),"ptype_method":"birk2021_terrain_prob",
+               "has_q_aloft":True,"has_w_aloft":all(om),"ptype_method":PTYPE_METHOD,
+               "units":{k:v[0] for k,v in FIELDS.items()},
                "snow_method":",".join(sorted(methods)),
                "grid":{"nx":len(lon),"ny":len(lat),"lon_min":float(lon.min()),"lon_max":float(lon.max()),
                        "lat_min":float(lat.min()),"lat_max":float(lat.max()),"dx":dx,"dy":dy,"lats_desc":True},
@@ -585,12 +658,15 @@ def update_latest(client,now,docs,manifest,dry_run=False):
     """Make at most one new cycle per invocation, never backfill older runs."""
     cached=latest_valid_cycle(manifest,docs)
     cutoff=cycle_init(cached) if cached is not None else None
+    # Keep exactly one published cycle before ingesting: the current-schema
+    # cache, else the newest readable older-schema cycle (shown until rebuilt).
+    shown=cached if cached is not None else latest_readable_cycle(manifest,docs)
     if cached is not None:
         log.info("Reusing validated cached cycle %s (schema %s); no duplicate GRIB ingestion",cached["id"],cached["schema_version"])
-        if not dry_run:
-            # Migrate an old two-cycle manifest before ingesting. On any failure
-            # the latest validated prior cycle remains the sole published entry.
-            publish_single_cycle(docs,manifest,cached)
+    elif shown is not None:
+        log.info("Cycle %s uses older schema %s; rebuilding the latest cycle with schema %s",shown["id"],shown.get("schema_version"),SCHEMA_VERSION)
+    if shown is not None and not dry_run:
+        publish_single_cycle(docs,manifest,shown)
     run=discover_latest_available_run(client,now,newer_than=cutoff)
     if run is None:
         log.info("No newer complete AIFS cycle available. No GRIB data downloaded.")
