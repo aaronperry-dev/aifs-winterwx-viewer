@@ -24,7 +24,7 @@ Overlays (any product, on by default for precip type):
 - **Wet-bulb aloft** (dashed): 32°F red and 28°F blue for the warmest wet-bulb in the 925–700 mb layer, levels above ground only. A dashed red line on the warm side of a cold surface marks a warm nose (sleet / freezing rain).
 - **Station values**: on the totals, a colored chip with the amount beside each place name the base map shows.
 
-Lines and station values are remembered per product: precip type starts with all the synoptic lines on, the totals with only station values.
+Lines and station values are remembered per product: precip type starts with pressure, H/L and thickness (wet-bulb lines off; turn them on under Layers), the totals with only station values. Lines are thin and lightly cased, with one label per line in view.
 
 Hover shows `Type - value`. Click a point for every field there: rate or totals, SWE and snow ratio, type and the four scores, 2-m temperature, surface wet-bulb, max Tw 925–700 mb, wet-bulb zero height (ft AGL), sea-level pressure (mb) and thickness (dam). Product, window, hour and view are kept in the page address, so links can be shared.
 
