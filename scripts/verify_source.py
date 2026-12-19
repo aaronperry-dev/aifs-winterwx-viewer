@@ -50,6 +50,9 @@ def check_source():
             entries = json.loads(path.read_text(encoding='utf-8'))['cycles']
             if len(entries) != count:
                 raise ValueError(f'expected {count} fixture cycles')
+            if fixture == 'tests/fixtures' and entries[0].get('schema_version') != 8:
+                raise ValueError(f"schema {entries[0].get('schema_version')} sample; upload the schema-8 test fixture "
+                                 '(tests/fixtures/data/manifest.json and its 20261219_00z-v8-... folder)')
             for entry in entries:
                 for step in entry['steps']:
                     file = ROOT / fixture / entry['files'][str(step)]
