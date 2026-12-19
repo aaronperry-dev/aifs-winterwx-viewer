@@ -13,7 +13,7 @@ REQUIRED = (
     '.gitignore', 'requirements.txt', 'README.md',
     'scripts/verify_source.py', 'scripts/winter_physics.py',
     'scripts/fetch_aifs_pipeline_2.py', 'scripts/validate_data.py',
-    'scripts/generate_demo_data.py', 'scripts/make_basemap.py',
+    'scripts/generate_demo_data.py', 'scripts/make_basemap.py', 'scripts/aigfs_source.py', 'scripts/terrain_0p25.bin',
     *('docs/' + name for name in (
         '.nojekyll', 'index.html', 'style.css', 'app.js', 'basemap.js', 'basemap.json', 'frame-codec.js', 'frame-worker.js',
         'map-annotations.js', 'leaflet.js', 'leaflet.css', 'fflate.js', 'THIRD_PARTY_NOTICES.md')),
@@ -52,7 +52,7 @@ def check_source():
                 raise ValueError(f'expected {count} fixture cycles')
             if fixture == 'tests/fixtures' and entries[0].get('schema_version') != 8:
                 raise ValueError(f"schema {entries[0].get('schema_version')} sample; upload the schema-8 test fixture "
-                                 '(tests/fixtures/data/manifest.json and its 20261219_00z-v8-... folder)')
+                                 '(tests/fixtures/data/manifest.json and tests/fixtures/data/f006.bin.zip)')
             for entry in entries:
                 for step in entry['steps']:
                     file = ROOT / fixture / entry['files'][str(step)]

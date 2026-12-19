@@ -14,6 +14,8 @@ Viewer-specific adaptations (documented in README):
     resolved ice clouds; without this, fully sub-freezing columns that AIFS
     snows in were labelled freezing drizzle. Where AIFS says liquid, genuine
     supercooled-drizzle (no-ice) diagnoses are unchanged.
+    For models without native snowfall (AIGFS) the snow share is 1 where the
+    column has no melting layer over a sub-freezing surface, else 0.
   * Snowfall = native AIFS snowfall water equivalent x DGZ-based SLR x a
     ground-melt efficiency that goes from 1 at surface Tw 1.5 C to 0 at 3 C.
 

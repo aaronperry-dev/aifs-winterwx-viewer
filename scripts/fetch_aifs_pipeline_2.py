@@ -63,6 +63,10 @@ FIELDS = {
 }
 OPTIONAL_FIELDS = {"msl_mb"}
 PTYPE_METHOD = "birk2021_terrain_sfphase"
+# Which model this run ingests (set by --model). Both write the same schema-8 frames to their own folder:
+# AIFS -> docs/data, AIGFS -> docs/aigfs/data.
+MODEL = "aifs"
+MODEL_NAMES = {"aifs": "aifs-single", "aigfs": "aigfs"}
 MIRRORS = [
     ("ecmwf", "https://data.ecmwf.int/forecasts"),
     ("aws", "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"),
@@ -229,6 +233,19 @@ def discover_latest_available_run(
     runs = [run for run in candidate_runs(now_utc) if newer_than is None or run > newer_than]
     if not runs:
         return None
+    if MODEL == "aigfs":
+        import aigfs_source as A
+        for run_dt in runs:
+            for kind in ("sfc", "pres"):
+                resp = client.get(A.urls(run_dt, final_step, kind)[0], allow_404=True)
+                if resp is None or resp.status_code != 200 or not resp.text.strip():
+                    break
+            else:
+                log.info("Found newest complete AIGFS run %s", run_dt.strftime("%Y-%m-%d %HZ"))
+                return run_dt, A.CHANNEL, A.BASE
+        if newer_than is not None:
+            return None
+        raise RuntimeError("No complete AIGFS cycle (through F+240h) on NOMADS.")
     received_response = False
     for run_dt in runs:
         for channel, base_url in MIRRORS:
@@ -361,6 +378,42 @@ def read_step(client,run_dt,step,preferred,grid=None):
     raise RuntimeError(f"F+{step:03d} failed on all mirrors: {'; '.join(errors)}")
 
 
+def read_step_aigfs(client,run_dt,step,preferred=None,grid=None):
+    """One AIGFS step from NOMADS: both .idx files, coalesced byte ranges, same checks as AIFS."""
+    import aigfs_source as A
+    fields={}; local_grid=grid
+    by_kind={}
+    for key,kind,var,level,fcst in A.wanted(step,LEVELS,OMEGA_LEVELS):
+        by_kind.setdefault(kind,[]).append((key,var,level,fcst))
+    for kind,items in by_kind.items():
+        idx_url,url=A.urls(run_dt,step,kind)
+        resp=client.get(idx_url,allow_404=True)
+        if resp is None or resp.status_code!=200: raise RuntimeError(f"AIGFS index unavailable: {idx_url}")
+        rows=A.parse_idx(resp.text); selected=[]
+        for key,var,level,fcst in items:
+            rec=next((r for r in rows if r["var"]==var and r["level"]==level and (fcst is None or r["fcst"]==fcst)),None)
+            if rec is None:
+                if key.startswith("w") or key=="msl": continue
+                raise ValueError(f"AIGFS F+{step:03d} missing {key}")
+            if rec["_length"] is None: rec["_length"]=A.file_size(client,url)-rec["_offset"]
+            selected.append(({"key":key},rec))
+        for off,length,group in coalesce_records(selected):
+            block=fetch_byte_range(client,url,off,length)
+            for sp,rec in group:
+                a=rec["_offset"]-off; raw=block[a:a+rec["_length"]]
+                if raw[:4]!=b"GRIB" or raw[-4:]!=b"7777": raise ValueError("Range does not contain complete GRIB message")
+                arr,lon,lat,meta=decode_grib2_message(raw,DOMAIN)
+                if (meta["end_step"]!=step or meta["date"]!=int(run_dt.strftime("%Y%m%d"))
+                        or meta["time"]!=int(run_dt.strftime("%H%M"))):
+                    raise ValueError(f"Unexpected GRIB reference/valid time for {sp['key']}")
+                if local_grid is None: local_grid=(lon,lat,meta["dx"],meta["dy"])
+                if not (np.array_equal(lon,local_grid[0]) and np.array_equal(lat,local_grid[1])):
+                    raise ValueError("Grid coordinates differ from run's common grid")
+                fields[sp["key"]]=(arr,meta)
+    fields["zs"]=A.terrain(fields["t2m"][0].shape)
+    return fields,local_grid,A.CHANNEL
+
+
 def convert(field,kind):
     a,m=field
     u=m["units"].lower().strip()
@@ -414,13 +467,37 @@ class Accumulation:
         return np.maximum(out,0)
 
 
+def derived_surface(t2,zs,msl,q):
+    """Surface pressure from MSLP (hypsometric, mean-layer T with a 6.5 K/km lapse rate) and 2-m dewpoint from
+    the specific humidity at that pressure (ln-p interpolation between the bracketing levels), capped at 2-m T.
+    Used for models without 2-m dewpoint / surface pressure (AIGFS)."""
+    tm=t2+T0K+0.0065*zs/2
+    sp=msl*np.exp(-G*zs/(287.05*tm))
+    levels=sorted(q)
+    qs=np.array(q[levels[-1]],dtype=float)
+    for a,b in zip(levels,levels[1:]):
+        inside=(sp>=a)&(sp<=b)
+        w=(np.log(np.clip(sp,a,b))-np.log(a))/(np.log(b)-np.log(a))
+        qs=np.where(inside,q[a]+w*(q[b]-q[a]),qs)
+    e=np.maximum(qs*sp/(0.62198+0.37802*qs),1e-3)
+    ln=np.log(e/6.1094)
+    td=243.04*ln/(17.625-ln)
+    return sp,np.minimum(td,t2)
+
+
+T0K=273.15
+
+
 def diagnose(fields):
-    t2=convert(fields["t2m"],"temp"); td=convert(fields["d2m"],"temp")
-    sp=convert(fields["sp"],"pressure"); zs=convert(fields["zs"],"geopotential")
-    if np.any((sp<300)|(sp>1100)): raise ValueError("Unphysical surface pressure")
+    t2=convert(fields["t2m"],"temp"); zs=convert(fields["zs"],"geopotential")
     t={p:convert(fields[f"t{p}"],"temp") for p in LEVELS}
     z={p:convert(fields[f"z{p}"],"geopotential") for p in LEVELS}
     q={p:convert(fields[f"q{p}"],"humidity") for p in LEVELS}
+    if "sp" in fields and "d2m" in fields:
+        sp=convert(fields["sp"],"pressure"); td=convert(fields["d2m"],"temp")
+    else:
+        sp,td=derived_surface(t2,zs,convert(fields["msl"],"pressure"),q)
+    if np.any((sp<300)|(sp>1100)): raise ValueError("Unphysical surface pressure")
     w={p:convert(fields[f"w{p}"],"omega") for p in OMEGA_LEVELS if f"w{p}" in fields}
     me,re,eme,ice,tw,peak,wbz=profile_diagnostics(t2,td,zs,sp,t,z,q)
     ratio,method=slr(t2,tw,sp,t,q,w)
@@ -448,6 +525,11 @@ def interval_products(prev,d,prev_probs,tp,sf):
         # supercooled-liquid branch unweighted.
         frac=np.divide(sf,tp,out=np.full_like(tp,np.nan),where=tp>=WET_MM)
         share=1-np.clip(frac,0,1)
+    else:
+        # No native phase (AIGFS). The coarse-level cloud-ice check misses most ice clouds (AIFS's own snow share
+        # showed ~2/3 of no-melt "freezing drizzle" was snow), so with no melting layer at all (ME < 0.5 J/kg)
+        # over a sub-freezing surface the column is treated as ice-initiated; warm-nose freezing rain is unaffected.
+        share=np.where((d["me"]<0.5)&(d["tw"]<=0),0.,1.)
     probs,raw=endpoint_probs(d,share)
     ambiguous=(np.maximum(prev["me"],d["me"])>2)|(np.maximum(prev["tw"],d["tw"])>-1)
     ptype,mix=classify(probs,tp,prev_probs,sf,raw=raw,profile_ambiguous=ambiguous)
@@ -590,7 +672,8 @@ def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
     stage=Path(tempfile.mkdtemp(prefix=".stage-",dir=data))
     try:
         before_bytes,before_requests=client.total_bytes,client.total_requests
-        fields,grid,channel=read_step(client,run_dt,0,channel)
+        reader=read_step_aigfs if MODEL=="aigfs" else read_step
+        fields,grid,channel=reader(client,run_dt,0,channel)
         terrain=fields["zs"]  # AIFS surface geopotential is static and is published at F+000 only.
         previous=diagnose(fields)
         previous_probs,_=endpoint_probs(previous)
@@ -601,7 +684,7 @@ def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
         rev=cid+f"-v{SCHEMA_VERSION}-"+dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%f")
         for step in steps:
             log.info("%s F+%03d",cid,step)
-            fields,grid,channel=read_step(client,run_dt,step,channel,grid)
+            fields,grid,channel=reader(client,run_dt,step,channel,grid)
             channels.add(channel)
             fields["zs"]=terrain
             tp=tp_acc.increment(fields["tp"],step)
@@ -623,7 +706,7 @@ def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
                     "snow_method":method,"ptype_method":PTYPE_METHOD,
                     "ptype_codes":{"0":"none","1":"rain","2":"snow","3":"sleet","4":"freezing_rain"},
                     "ptype_mix_definition":"secondary score >=25%, confident endpoint phase change, or native snow share 15-85% where the profile is not unambiguously snow",
-                    "source_channel":channel}
+                    "source_channel":channel,"model":MODEL_NAMES[MODEL]}
             name=f"f{step:03d}.bin.zip"
             total_bytes+=write_step(stage/name,header,arrays)
             files[str(step)]=f"data/{rev}/{name}"
@@ -631,10 +714,10 @@ def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
             msls.append("msl" in fields); om.append(d["has_omega"]); methods.add(method)
         lon,lat,dx,dy=grid
         entry={"id":cid,"cycle":run_dt.strftime("%H")+"Z","init_time_utc":run_dt.isoformat(),
-               "model":"aifs-single","resolution":"0.25deg","source_channel":",".join(sorted(channels)),
+               "model":MODEL_NAMES[MODEL],"resolution":"0.25deg","source_channel":",".join(sorted(channels)),
                "schema_version":SCHEMA_VERSION,"algorithm_version":ALGORITHM_VERSION,"revision":rev,
                "has_thickness_dam":True,"has_tw_contours":True,"has_msl":all(msls),
-               "has_native_sf":bool(native_sf),"has_d2m":True,"has_t925":True,"has_t700":True,
+               "has_native_sf":bool(native_sf),"has_d2m":MODEL!="aigfs","has_t925":True,"has_t700":True,
                "has_q_aloft":True,"has_w_aloft":all(om),"ptype_method":PTYPE_METHOD,
                "units":{k:v[0] for k,v in FIELDS.items()},
                "snow_method":",".join(sorted(methods)),
@@ -669,7 +752,7 @@ def update_latest(client,now,docs,manifest,dry_run=False):
         publish_single_cycle(docs,manifest,shown)
     run=discover_latest_available_run(client,now,newer_than=cutoff)
     if run is None:
-        log.info("No newer complete AIFS cycle available. No GRIB data downloaded.")
+        log.info("No newer complete %s cycle available. No GRIB data downloaded.",MODEL.upper())
         return False
     run_dt,channel,_=run
     if dry_run:
@@ -680,7 +763,8 @@ def update_latest(client,now,docs,manifest,dry_run=False):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--docs-dir",default="docs")
+    p.add_argument("--docs-dir",default=None,help="Default: docs (AIFS) or docs/aigfs (AIGFS)")
+    p.add_argument("--model",choices=["aifs","aigfs"],default="aifs")
     p.add_argument("--cycle",choices=["auto"],default="auto",help="Latest available 00Z or 12Z only")
     p.add_argument("--min-interval",type=float,default=.35)
     p.add_argument("--max-retries",type=int,default=5)
@@ -688,7 +772,10 @@ def main():
     p.add_argument("--cached-init",action="store_true",help="Print latest validated cached init (UTC) without any network use")
     args=p.parse_args()
     if args.min_interval<0: p.error("Invalid throttle")
-    docs=Path(args.docs_dir)
+    global MODEL
+    MODEL=args.model
+    docs=Path(args.docs_dir or ("docs/aigfs" if MODEL=="aigfs" else "docs"))
+    if MODEL=="aigfs": args.min_interval=max(args.min_interval,.6)   # NOMADS: stay well under its hit limit
     if args.cached_init:
         try:
             cached=latest_valid_cycle(load_manifest(docs/"data"/"manifest.json"),docs)
