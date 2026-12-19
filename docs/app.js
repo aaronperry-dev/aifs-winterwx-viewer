@@ -1012,7 +1012,7 @@ async function init() {
   } catch (err) { $('#status').textContent = 'No data'; banner(`Could not load the ${MODELS[S.model].name} forecast (${err.message}).`); }
 }
 // Each model has its own folder (AIFS: data/, AIGFS: aigfs/data/) with the same schema-8 manifest and frames.
-async function loadModel(hour) {
+async function loadModel(hour, validMs) {
   const m = MODELS[S.model];
   play(false); S.frame = null; S.grid = null; S.contourCache.clear(); redraw();
   const r = await fetch(m.base + 'data/manifest.json', { cache: 'no-store' });
@@ -1025,14 +1025,23 @@ async function loadModel(hour) {
   S.manifest = manifest;
   $('#rngTime').max = String(S.cycle.steps.length - 1);
   statusText(); banner('');
-  const want = hour != null ? hour : (S.frame ? null : S.cycle.steps[S.stepIdx]);
-  const j = want != null ? S.cycle.steps.indexOf(want) : -1;
+  let j = hour != null ? S.cycle.steps.indexOf(hour) : -1, note = '';
+  if (validMs != null) {
+    // Keep the same VALID time across models (their runs can start 6-12 h apart): F = valid - this run's init.
+    const target = (validMs - Date.parse(S.cycle.init_time_utc)) / 3.6e6, steps = S.cycle.steps;
+    j = steps.reduce((best, st, k) => (Math.abs(st - target) < Math.abs(steps[best] - target) ? k : best), 0);
+    if (steps[j] !== target) {
+      const when = new Intl.DateTimeFormat('en-US', { weekday: 'short', hour: 'numeric', timeZone: S.utc ? 'UTC' : 'America/New_York', timeZoneName: 'short' }).format(new Date(validMs));
+      note = `${m.name} ${S.cycle.cycle} has no forecast valid ${when}; showing the closest step, F${String(steps[j]).padStart(3, '0')}.`;
+    }
+  }
   await show(j >= 0 ? j : Math.min(3, S.cycle.steps.length - 1));
+  if (note) { banner(note); setTimeout(() => { if ($('#banner').textContent === note) banner(''); }, 6000); }
 }
 $('#selModel').onchange = (e) => {
-  const hour = S.cycle ? S.cycle.steps[S.stepIdx] : null;
+  const validMs = S.frame ? Date.parse(S.frame.header.valid_time_utc) : null;
   S.model = e.target.value;
-  loadModel(hour).catch((err) => banner(`Could not load the ${MODELS[S.model].name} forecast (${err.message}).`));
+  loadModel(null, validMs).catch((err) => banner(`Could not load the ${MODELS[S.model].name} forecast (${err.message}).`));
 };
 init();
 })();
