@@ -38,13 +38,13 @@ const binOf = (bins, v) => { let k = -1; while (k + 1 < bins.length && v >= bins
 const RED = '#e31a1c', BLUE = '#1f4fd8';
 const ISOBAR_MB = 4, THK_INT = 6, THK_REF = 540;
 const LINES = {          // drawn bottom to top; tags of later fields get first pick of the room
-  thickness: { name: '1000–500 mb', field: 'thickness_dam', width: 1.5, smooth: 1 },
-  mslp: { name: 'Pressure', field: 'msl_mb', width: 1.6, color: '#37474f', smooth: 2 },
-  warm: { name: 'Aloft Tw', field: 'tw_aloft_max_f', width: 2.2, dash: [9, 5], smooth: 1, mask: true, levels: [[28, BLUE, '28°F aloft', '28°F'], [32, RED, '32°F aloft', '32°F']] },
-  tw: { name: 'Surface Tw', field: 'tw2m_f', width: 2.2, smooth: 1, mask: true, levels: [[28, BLUE, '28°F', '28°F'], [32, RED, '32°F', '32°F']] },
+  thickness: { name: '1000–500 mb', field: 'thickness_dam', width: 1.1, smooth: 1 },
+  mslp: { name: 'Pressure', field: 'msl_mb', width: 1.1, color: '#263238', smooth: 2 },
+  warm: { name: 'Aloft Tw', field: 'tw_aloft_max_f', width: 1.6, dash: [9, 5], smooth: 1, mask: true, levels: [[28, BLUE, '28°F aloft', '28°F'], [32, RED, '32°F aloft', '32°F']] },
+  tw: { name: 'Surface Tw', field: 'tw2m_f', width: 1.6, smooth: 1, mask: true, levels: [[28, BLUE, '28°F', '28°F'], [32, RED, '32°F', '32°F']] },
 };
-const thkStyle = (lvl, dark) => lvl === THK_REF ? { color: dark ? '#c084fc' : '#5b21b6', width: 3, dash: [] }
-  : { color: lvl < THK_REF ? (dark ? '#60a5fa' : '#1d4ed8') : (dark ? '#f87171' : '#b91c1c'), width: 1.4, dash: lvl < THK_REF ? [7, 4] : [4, 3] };
+const thkStyle = (lvl, dark) => lvl === THK_REF ? { color: dark ? '#c084fc' : '#5b21b6', width: 2, dash: [] }
+  : { color: lvl < THK_REF ? (dark ? '#60a5fa' : '#1d4ed8') : (dark ? '#f87171' : '#b91c1c'), width: 1, dash: [6, 4] };
 
 const REGIONS = {
   conus: [[24.5, -124.5], [49.5, -67]], nne: [[42.7, -73.5], [47.5, -66.9]], newengland: [[40.9, -73.8], [47.5, -66.9]], northeast: [[38.8, -80.6], [47.5, -66.9]],
@@ -56,7 +56,7 @@ const REGIONS = {
 const S = {
   manifest: null, cycle: null, stepIdx: 0, product: 'ptype', windowH: 24, opacity: 0.88, cells: false, utc: false, theme: 'light', playing: false,
   // overlays per product: the synoptic lines on for precip type, only station values on for the totals (each remembered separately)
-  overBy: { ptype: new Set(['mslp', 'hl', 'thickness', 'tw', 'warm', 'stations']), snow: new Set(['stations']), precip: new Set(['stations']) },
+  overBy: { ptype: new Set(['mslp', 'hl', 'thickness', 'stations']), snow: new Set(['stations']), precip: new Set(['stations']) },
   get over() { return this.overBy[this.product]; },
   cache: new Map(), inFlight: new Map(), cumulative: new Map(), contourCache: new Map(), requestId: 0, loading: false,
   frame: null, grid: null, aux: null, max: 0, steps: [], shownProduct: null, iso: {}, hl: [], point: null,
@@ -576,10 +576,13 @@ function drawIso() {
         for (const pts of runs) pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
         ctx.stroke();
       };
-      const casing = S.theme === 'dark' ? 'rgba(8,12,16,0.8)' : 'rgba(255,255,255,0.9)';
-      stroke(casing, c.width + 2.4, [], 'round');          // pale casing keeps every line readable over the colors (as on the radar page)
+      // a thin pale casing keeps lines readable over the colors without making a dense field of isobars look heavy
+      const casing = S.theme === 'dark' ? 'rgba(8,12,16,0.5)' : 'rgba(255,255,255,0.55)';
+      stroke(casing, c.width + 1.4, [], 'round');
+      ctx.globalAlpha = key === 'mslp' || key === 'thickness' ? 0.85 : 1;
       stroke(c.color, c.width, c.dash, c.dash.length ? 'butt' : 'round');
-      for (const pts of runs) for (const anchors of U.anchorGroups(pts, c.prio >= 3 ? 260 : 320, 50)) tags.push({ anchors, text: c.tag, color: c.color, prio: c.prio, len: U.pathLength(pts), key });
+      ctx.globalAlpha = 1;
+      for (const pts of runs) for (const anchors of U.anchorGroups(pts, c.prio >= 3 ? 360 : 460, 60)) tags.push({ anchors, text: c.tag, color: c.color, prio: c.prio, len: U.pathLength(pts), key });
     }
   }
   ctx.setLineDash([]);
@@ -614,10 +617,10 @@ function drawTags() {
   // 2. line labels, wet-bulbs first: the line is broken under the label (cut out of the line canvas) and the text is drawn in
   // the line's color with a thin halo, so it reads over any color without a box
   const done = [], iso = isoCanvas.getContext('2d');
-  ctx.font = `700 11.5px ${FONT}`;
+  ctx.font = `600 10.5px ${FONT}`;
   for (const t of (S.iso.tags || []).sort((a, b) => b.prio - a.prio || b.len - a.len)) {
     for (const [x, y] of t.anchors) {
-      if (done.some((d) => d.text === t.text && Math.hypot(d.x - x, d.y - y) < 170)) continue;
+      if (done.some((d) => d.text === t.text && Math.hypot(d.x - x, d.y - y) < 260)) continue;
       const w = ctx.measureText(t.text).width + 6, box = { l: x - w / 2, r: x + w / 2, t: y - 7, b: y + 7 };
       if (!layout.claim(box, 2)) continue;
       iso.save(); iso.globalCompositeOperation = 'destination-out'; iso.fillRect(box.l, box.t, w, 14); iso.restore();
