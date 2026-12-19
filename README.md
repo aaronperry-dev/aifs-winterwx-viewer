@@ -2,7 +2,7 @@
 
 GitHub Pages viewer and GitHub Actions pipeline for the latest complete **ECMWF AIFS Single (0.25°)** 00Z or 12Z run, F+006 to F+240 in 6-hour steps.
 
-Live viewer: `https://aaronperry-dev.github.io/aifs-winterwx-viewer/`
+Live viewer: `https://aaronperry-dev.github.io/aigfs-aifs-winterwx-viewer/`
 
 All values are in US units (inches, in/hr, °F, feet) except pressure, which is in mb, and thickness, in dam.
 
@@ -131,3 +131,4 @@ python -m unittest discover -s tests && node --test tests/viewer.test.cjs
 ## Attribution
 
 Forecast data: ECMWF Open Data, AIFS Single 0.25° (CC-BY-4.0). Basemap: Natural Earth (public domain), GeoNames (CC BY 4.0), US Census Bureau.
+
